@@ -33,13 +33,9 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
         override fun hashCode(): Int = element.hashCode()
 
         /**
-         * Prunes a path with no fork from this node down into its children. A frame with own time is a fork, since
-         * some samples end there.
+         * Whether some stack ends in this frame: it has own time, or a sample shorter than a millisecond ended here.
          */
-        fun withStacktraceTopPruned(): Node = when {
-            children.size == 1 && ownTime == Duration.ZERO -> children.first().withStacktraceTopPruned()
-            else -> this
-        }
+        internal val endsStacks: Boolean get() = ownTime > Duration.ZERO || occurrences > children.sumOf { it.occurrences }
 
         /**
          * Merges [other], a node of the same [element] reached along another path, into one node; children of the
@@ -63,18 +59,41 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
     }
 
     /**
-     * Prunes a path with no fork from this node down into its children.
+     * The frames every stack starts with, outermost first: under one JUnit test class, the test runner's frames down to
+     * the one which calls `@BeforeAll`, the tests and `@AfterAll`. It stops above a frame where a stack ends, so
+     * [withPrefixCut] loses no time.
      */
-    fun withStacktraceTopPruned() = CallTree(totalTime, roots.map { it.withStacktraceTopPruned() } , sampleCount)
+    fun commonPrefix(): List<StackTraceElement> = buildList {
+        var nodes: List<Node> = roots
+        while (nodes.size == 1 && !nodes[0].endsStacks) {
+            add(nodes[0].element)
+            nodes = nodes[0].children
+        }
+    }
+
+    /**
+     * Returns a tree without the outermost [frames] frames of every stack:
+     * ```
+     * tree.withPrefixCut(tree.commonPrefix().size)   // the stacks start where they fork
+     * ```
+     * @throws IllegalArgumentException if [frames] is negative or more than the [commonPrefix] holds.
+     */
+    fun withPrefixCut(frames: Int): CallTree {
+        val shared: Int = commonPrefix().size
+        require(frames in 0..shared) { "Every stack shares $shared frames, can't cut $frames" }
+        var nodes: List<Node> = roots
+        repeat(frames) { nodes = nodes.single().children }
+        return CallTree(totalTime, nodes, sampleCount)
+    }
 
     /**
      * Returns a tree whose every stack starts at its outermost frame matching [glob], without the frames which called
-     * it; a stack with no matching frame stays whole. A frame reached along several paths becomes one root.
+     * it; a stack with no matching frame stays as it is. A frame reached along several paths becomes one root.
      * ```
-     * tree.withRootAt("com.example.CrmIT".toGlob())   // starts at the test methods instead of Thread.run()
+     * tree.withStacksStartingAt("com.example.*".toGlob())   // starts at the test methods instead of Thread.run()
      * ```
      */
-    fun withRootAt(glob: Glob): CallTree {
+    fun withStacksStartingAt(glob: Glob): CallTree {
         val rooted = mutableListOf<Node>()
         /**
          * Returns what remains of [node] once the subtrees under a matching frame moved to [rooted], or null if nothing.
@@ -85,9 +104,8 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
                 return null
             }
             val children: List<Node> = node.children.mapNotNull { detach(it) }
+            if (children.isEmpty() && !node.endsStacks) return null
             val childOccurrences: Int = node.children.sumOf { it.occurrences }
-            val endsHere: Boolean = node.ownTime > Duration.ZERO || node.occurrences > childOccurrences
-            if (children.isEmpty() && !endsHere) return null
             val detachedOccurrences: Int = childOccurrences - children.sumOf { it.occurrences }
             return node.copy(children = children, occurrences = node.occurrences - detachedOccurrences)
         }

@@ -40,6 +40,8 @@ enum class DumpFormatEnum {
      * One line per distinct stack, the "folded stacks" format flame-graph tools read, for grep and scripts:
      * ```
      * # suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
+     * # 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
+     * # stacks start at their outermost frame in appPackages [com.example.*]; 1210 ms (1.9%) is in stacks with no such frame
      * com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
      * …
      * # total 64070 ms; DB 9991 ms (15.6%)
@@ -65,30 +67,41 @@ class SucklessProfiler {
      */
     private var startedAt: Long? = null
     /**
-     * The class which called [start]: the default [name] and [rootAt].
+     * The class which called [start]: the default [name].
      */
     private lateinit var callerClassName: String
     /**
-     * The raw call tree captured by this profiler. Only accessible after [stop] has been called.
-     * Not rooted, pruned nor collapsed.
+     * The frames above the one which called [start], outermost first.
+     */
+    private lateinit var framesAboveCaller: List<StackTraceElement>
+    /**
+     * The raw call tree captured by this profiler: whole stacks, nothing collapsed. Only accessible after [stop] has
+     * been called.
      */
     lateinit var rawCallTree: CallTree
         private set
 
     /**
-     * The call tree as the dump shows it: [rawCallTree] rooted at [rootAt], pruned if [pruneStacktraceTop], collapsed
-     * per [collapsePackagesSoft], [collapsePackagesHard] and [collapseBelowPercent], sorted if [sortLongestFirst].
-     * Only accessible after [stop] has been called.
+     * The call tree as the dump shows it: [rawCallTree] without the frames which called the profiled code, its stacks
+     * starting in [appPackages], collapsed per [collapsePackagesSoft], [collapsePackagesHard] and
+     * [collapseBelowPercent], sorted if [sortLongestFirst]. Only accessible after [stop] has been called.
      */
     val callTree: CallTree get() = callTreeAboveThreshold.collapsedBelowThreshold()
+
+    /**
+     * The frames the dump leaves out: those every stack shares with the call to [start], so the code it profiles
+     * always shows, even when every stack takes one path through it.
+     */
+    private val cutFrames: List<StackTraceElement>
+        get() = rawCallTree.commonPrefix().zip(framesAboveCaller).takeWhile { it.first == it.second }.map { it.first }
 
     /**
      * [callTree] before [collapseBelowPercent] applies.
      */
     private val callTreeAboveThreshold: CallTree get() {
-        var tree: CallTree = rawCallTree.withRootAt(Glob(rootAt ?: listOf(callerClassName)))
-        if (pruneStacktraceTop) {
-            tree = tree.withStacktraceTopPruned()
+        var tree: CallTree = rawCallTree.withPrefixCut(cutFrames.size)
+        if (appPackages.isNotEmpty()) {
+            tree = tree.withStacksStartingAt(Glob(appPackages))
         }
         tree = tree.withCollapsed(soft = Glob(collapsePackagesSoft + collapsePackagesHard), hard = Glob(collapsePackagesHard))
         if (sortLongestFirst) {
@@ -106,19 +119,20 @@ class SucklessProfiler {
 
     /**
      * What was profiled, as the dump's header names it: `CrmIT`, or `CrmIT.logIn` when you profile every test on its
-     * own. Null names the class which called [start].
+     * own. Null names the class which called [start]; `CrmIT` too when its companion object called it.
      */
     var name: String? = null
 
     /**
-     * Globs of the classes every stack starts at: a stack's outermost frame of a matching class becomes its root, and
-     * the frames which called it (`Thread.run()`, the test runner, the web server) are left out. A stack with no such
-     * frame stays whole. Null starts every stack at the class which called [start]; an empty list keeps them all whole.
+     * Globs of your app's classes: every stack starts at its outermost frame of your app, the test method rather than
+     * JUnit's frames which called it. The dump's header says how much time the stacks with no such frame take.
      * ```
-     * profiler.rootAt = listOf("com.example.*")
+     * profiler.appPackages = listOf("com.example.*")
      * ```
+     * Leave out the package of the code which calls [start] when it calls the rest of your app, as a servlet filter
+     * does: every stack would start at it.
      */
-    var rootAt: List<String>? = null
+    var appPackages: List<String> = listOf()
 
     /**
      * Whether [dump] prints the call tree or the folded stacks.
@@ -179,12 +193,6 @@ class SucklessProfiler {
     var leftPaneSizeChars: Int = 100
 
     /**
-     * Removes the frames at the top of the stacks which all of them share, after [rootAt], so the tree starts where the
-     * stacks fork. Useful under a servlet filter: skips the filter chain and jumps straight into the servlet code.
-     */
-    var pruneStacktraceTop: Boolean = false
-
-    /**
      * Often dumping all web requests will produce a lot of clutter; we often want to not to dump any info for short requests which
      * show no performance bottlenecks. Just set this value to `Duration.ofSeconds(2)` to ignore short requests.
      */
@@ -216,11 +224,15 @@ class SucklessProfiler {
         check(!isRunning) { "The profiler is already running" }
         check(!wasStarted) { "This profiler instance has been already started. It is not possible to reuse profiler instances, please create a new profiler instance for new profiling session." }
         startedAt = System.currentTimeMillis()
-        // skips profile(), which runs here when Java calls it: Kotlin inlines it into the caller.
-        callerClassName = StackWalker.getInstance().walk { frames ->
-            frames.map { it.className }.filter { it != SucklessProfiler::class.java.name }.findFirst()
-        }.orElseThrow()
-        sampler = StacktraceSampler(Thread.currentThread())
+        val thread: Thread = Thread.currentThread()
+        // taken by another thread, as the samples are: on JDK 17, a thread's own stack trace leaves out lambda frames.
+        val stack: List<StackTraceElement> = executor.submit<Array<StackTraceElement>> { thread.stackTrace }.getUninterruptibly().asList()
+            // skips profile(), which runs here when Java calls it: Kotlin inlines it into the caller.
+            .dropWhile { it.className != SucklessProfiler::class.java.name }
+            .dropWhile { it.className == SucklessProfiler::class.java.name }
+        callerClassName = stack.first().className
+        framesAboveCaller = stack.drop(1).reversed()
+        sampler = StacktraceSampler(thread)
         samplerFuture = executor.scheduleAtFixedRate(sampler, 0, sampleEachMs.toLong(), TimeUnit.MILLISECONDS)
     }
 
@@ -262,7 +274,7 @@ class SucklessProfiler {
      * This method may be called multiple times; every consecutive call will simply
      * return the same [CallTree], optionally dumping it to the console.
      * @param dumpProfilingInfo defaults to [dump]. If false, nothing is dumped - collected profiling info is just thrown away.
-     * @return [rawCallTree], unpruned and uncollapsed
+     * @return [rawCallTree]
      */
     @JvmOverloads
     fun stop(dumpProfilingInfo: Boolean = dump): CallTree {
@@ -300,13 +312,43 @@ class SucklessProfiler {
         DumpFormatEnum.FoldedStacks -> formatFoldedStacks()
     }
 
-    private val displayName: String get() = name ?: callerClassName.substringAfterLast('.')
+    private val displayName: String get() = name ?: callerClassName.substringAfterLast('.').removeSuffix("\$Companion")
+
+    /**
+     * The dump's header lines saying where the stacks of [tree] start, with [frame] and [time] formatting for the dump:
+     * ```
+     * 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
+     * stacks start at their outermost frame in appPackages [com.example.*]; 10649 ms (28.5%) is in stacks with no such frame
+     * ```
+     */
+    private fun stackStartNotes(tree: CallTree, frame: (StackTraceElement) -> String, time: (Duration) -> String): List<String> = buildList {
+        val cut: List<StackTraceElement> = cutFrames
+        if (cut.isNotEmpty()) {
+            val frames: String = if (cut.size == 1) "1 frame shared by every stack, which called the profiled code, is"
+                else "${cut.size} frames shared by every stack, which called the profiled code, are"
+            add("$frames left out, down to ${frame(cut.last())}")
+        }
+        if (appPackages.isNotEmpty()) {
+            val glob = Glob(appPackages)
+            val outside: List<CallTree.Node> = tree.roots.filterNot { glob.matches(it.element) }
+            add(when {
+                outside.size == tree.roots.size -> "no frame is in appPackages $appPackages, so it changes nothing"
+                outside.isEmpty() -> "every stack starts at its outermost frame in appPackages $appPackages"
+                else -> "stacks start at their outermost frame in appPackages $appPackages; " +
+                    "${time(outside.map { it.totalTime }.sum())} is in stacks with no such frame"
+            })
+        }
+    }
 
     private fun formatTree(): String = buildString {
         val tree: CallTree = callTreeAboveThreshold
         append(SEPARATOR)
         append("Result of profiling of $displayName (thread $sampler): ${rawCallTree.totalTime.toMillis()}ms, ")
         append("${rawCallTree.sampleCount} samples every ${sampleEachMs}ms\n")
+        val percentage = { time: Duration -> "${TimeFormatEnum.Percentage.format(time, rawCallTree.totalTime)} of the time" }
+        for (note in stackStartNotes(tree, { it.toString() }, percentage)) {
+            append(note.replaceFirstChar { it.uppercase() }).append('\n')
+        }
         if (collapseBelowPercent > 0) {
             val collapsed: List<CallTree.Node> = tree.callsCollapsedBelow(collapseBelowDuration)
             if (collapsed.isNotEmpty()) {
@@ -326,6 +368,9 @@ class SucklessProfiler {
         val sampled: Duration = tree.roots.map { it.totalTime }.sum()
         append("# suckless-profiler: $displayName, thread $sampler, ${rawCallTree.totalTime.toMillis()} ms, ")
         append("${rawCallTree.sampleCount} samples every $sampleEachMs ms; values in ms\n")
+        for (note in stackStartNotes(tree, { it.toFoldedFrame() }, { "${it.toMillis()} ms (${scriptPercent(it, sampled)})" })) {
+            append("# ").append(note).append('\n')
+        }
         tree.foldedStacksTo(this)
         append("# total ${sampled.toMillis()} ms")
         val groups: Map<String, Duration> = rawCallTree.calculateGroupTotals(groupTotals).filterValues { it > Duration.ZERO }
@@ -365,6 +410,24 @@ private val executor = Executors.newScheduledThreadPool(3) { runnable ->
     t.name = "Suckless Profiler Thread"
     t.isDaemon = true
     t
+}
+
+/**
+ * Waits for the result like [Future.get], but an interrupt doesn't end the wait: it stays set on the thread instead.
+ */
+private fun <T> Future<T>.getUninterruptibly(): T {
+    var interrupted = false
+    try {
+        while (true) {
+            try {
+                return get()
+            } catch (e: InterruptedException) {
+                interrupted = true
+            }
+        }
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
+    }
 }
 
 /**

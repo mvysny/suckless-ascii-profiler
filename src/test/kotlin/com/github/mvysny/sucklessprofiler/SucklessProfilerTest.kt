@@ -12,6 +12,10 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.expect
 
+private object SlowCode {
+    fun sleep() = Thread.sleep(100)
+}
+
 class SucklessProfilerTest {
     @Test
     fun `exception propagates out of profile() method`() {
@@ -24,23 +28,57 @@ class SucklessProfilerTest {
     }
 
     @Test
-    fun `stacks start at the class which called start()`() {
+    fun `the frames which called the profiled code are left out, down to the method which called start()`() {
         val profiler = SucklessProfiler().apply { dump = false }
+        // every stack takes one path, through Thread.sleep(), so the cut must stop at this method.
         profiler.profile { Thread.sleep(100) }
         val roots: List<String> = profiler.callTree.roots.map { it.element.className }
         expect(listOf(SucklessProfilerTest::class.java.name)) { roots.distinct() }
+        val dump: String = profiler.formatDump()
+        assertTrue(Regex("""\n\d+ frames shared by every stack, which called the profiled code, are left out, down to .+\n""").containsMatchIn(dump), dump)
     }
 
-    @Test
-    fun `an empty rootAt keeps the stacks whole`() {
-        val profiler = SucklessProfiler().apply {
-            dump = false
-            rootAt = listOf()
+    @Nested
+    inner class AppPackages {
+        private fun profile(vararg appPackages: String): SucklessProfiler {
+            val profiler = SucklessProfiler().apply {
+                dump = false
+                dumpFormat = DumpFormatEnum.FoldedStacks
+                this.appPackages = appPackages.toList()
+            }
+            profiler.profile {
+                Thread.sleep(100)
+                SlowCode.sleep()
+            }
+            return profiler
         }
-        profiler.profile { Thread.sleep(50) }
-        val roots: List<String> = profiler.callTree.roots.map { it.element.className }
-        assertTrue(roots.isNotEmpty())
-        assertFalse(roots.contains(SucklessProfilerTest::class.java.name), roots.toString())
+
+        private val SucklessProfiler.roots: Set<String> get() = callTree.roots.map { it.element.className }.toSet()
+
+        @Test
+        fun `stacks start at their outermost frame in appPackages`() {
+            val profiler: SucklessProfiler = profile(SlowCode::class.java.name)
+            assertTrue(profiler.roots.containsAll(setOf(SlowCode::class.java.name, AppPackages::class.java.name)), profiler.roots.toString())
+            val dump: String = profiler.formatDump()
+            val note = Regex("""\n# stacks start at their outermost frame in appPackages \[\S+SlowCode]; \d+ ms \([\d.]+%\) is in stacks with no such frame\n""")
+            assertTrue(note.containsMatchIn(dump), dump)
+        }
+
+        @Test
+        fun `the header says when every stack starts in appPackages`() {
+            val profiler: SucklessProfiler = profile("${SucklessProfilerTest::class.java.name}*")
+            expect(setOf(AppPackages::class.java.name)) { profiler.roots }
+            val dump: String = profiler.formatDump()
+            assertTrue(dump.contains("\n# every stack starts at its outermost frame in appPackages [${SucklessProfilerTest::class.java.name}*]\n"), dump)
+        }
+
+        @Test
+        fun `the header says when appPackages matches no frame`() {
+            val profiler: SucklessProfiler = profile("com.example.*")
+            expect(setOf(AppPackages::class.java.name)) { profiler.roots }
+            val dump: String = profiler.formatDump()
+            assertTrue(dump.contains("\n# no frame is in appPackages [com.example.*], so it changes nothing\n"), dump)
+        }
     }
 
     @Nested
@@ -67,6 +105,16 @@ class SucklessProfilerTest {
         @Test
         fun `stop() before start() fails`() {
             assertFailsWith<IllegalStateException> { SucklessProfiler().stop(false) }
+        }
+
+        @Test
+        fun `start() on an interrupted thread keeps the interrupt`() {
+            val profiler = SucklessProfiler()
+            Thread.currentThread().interrupt()
+            profiler.start()
+            val interrupted: Boolean = Thread.interrupted()
+            profiler.stop(false)
+            assertTrue(interrupted)
         }
 
         @Test
@@ -132,6 +180,19 @@ class SucklessProfilerTest {
     fun `the tree dump names the class which called start()`() {
         val profiler = SucklessProfiler().apply { dump = false }
         profiler.profile { Thread.sleep(50) }
+        val dump: String = profiler.formatDump()
+        assertTrue(dump.contains("Result of profiling of SucklessProfilerTest (thread "), dump)
+    }
+
+    companion object {
+        fun startProfiler(profiler: SucklessProfiler) = profiler.start()
+    }
+
+    @Test
+    fun `a companion object which calls start() names its class`() {
+        val profiler = SucklessProfiler().apply { dump = false }
+        startProfiler(profiler)
+        profiler.stop(false)
         val dump: String = profiler.formatDump()
         assertTrue(dump.contains("Result of profiling of SucklessProfilerTest (thread "), dump)
     }

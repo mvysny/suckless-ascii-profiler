@@ -3,6 +3,7 @@ package com.github.mvysny.sucklessprofiler
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.expect
 
@@ -95,32 +96,56 @@ class CallTreeTest {
         expect("Total: 100ms [DB: 25ms (25%)]\n") { groups.prettyPrint(Duration.ofMillis(100)) }
     }
 
-    @Test
-
-    fun `prune`() {
-        val callTree = tree {
-            "com.test.Main"(ownMs = 0) {
-                "com.test.Fun"(ownMs = 0) {
-                    "com.test.Fun2"()
+    @Nested
+    inner class CommonPrefix {
+        private val forked: CallTree = tree {
+            "java.lang.Thread"(ownMs = 0) {
+                "org.junit.Runner"(ownMs = 0) {
+                    "com.test.MyTest"(ownMs = 10)
+                    "com.test.Other"(ownMs = 5)
                 }
             }
         }
-        expect("""\-Fun2.invoke(): total >1% / own >1%       at com.test.Fun2.invoke(Unknown Source)""") { callTree.withStacktraceTopPruned().prettyPrint().trim() }
-    }
 
-    @Test
-    fun `prune stops at a frame with own time`() {
-        val callTree = tree {
-            "com.test.Main"(ownMs = 0) {
-                "com.test.Fun"(ownMs = 3) {
-                    "com.test.Fun2"(ownMs = 5)
+        @Test
+        fun `the frames every stack shares, down to where they fork`() {
+            expect(listOf("java.lang.Thread", "org.junit.Runner")) { forked.commonPrefix().map { it.className } }
+            expect("""
+                com.test.MyTest.invoke 10
+                com.test.Other.invoke 5
+                """.trimIndent()) { forked.withPrefixCut(2).foldedStacks().trim() }
+        }
+
+        @Test
+        fun `it stops above a frame where a stack ends`() {
+            val callTree = tree {
+                "com.test.Main"(ownMs = 0) {
+                    "com.test.Fun"(ownMs = 3) {
+                        "com.test.Fun2"(ownMs = 5)
+                    }
                 }
             }
+            expect(listOf("com.test.Main")) { callTree.commonPrefix().map { it.className } }
+            expect("""
+                com.test.Fun.invoke;com.test.Fun2.invoke 5
+                com.test.Fun.invoke 3
+                """.trimIndent()) { callTree.withPrefixCut(1).foldedStacks().trim() }
         }
-        expect("""
-            com.test.Fun.invoke;com.test.Fun2.invoke 5
-            com.test.Fun.invoke 3
-            """.trimIndent()) { callTree.withStacktraceTopPruned().foldedStacks().trim() }
+
+        @Test
+        fun `stacks with different outermost frames share nothing`() {
+            val callTree = tree {
+                "com.test.Main"()
+                "java.lang.Thread"()
+            }
+            expect(listOf()) { callTree.commonPrefix() }
+        }
+
+        @Test
+        fun `cutting more than every stack shares fails`() {
+            assertFailsWith<IllegalArgumentException> { forked.withPrefixCut(3) }
+            assertFailsWith<IllegalArgumentException> { forked.withPrefixCut(-1) }
+        }
     }
 
     @Nested
@@ -166,7 +191,7 @@ class CallTreeTest {
     }
 
     @Nested
-    inner class RootAt {
+    inner class StacksStartingAt {
         @Test
         fun `stacks start at the outermost matching frame`() {
             val callTree = tree {
@@ -187,11 +212,11 @@ class CallTreeTest {
                 com.test.MyTest.invoke;com.test.Dao.invoke 10
                 com.test.MyTest.invoke;com.test.MyTest.invoke 7
                 com.test.MyTest.invoke 5
-                """.trimIndent()) { callTree.withRootAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
+                """.trimIndent()) { callTree.withStacksStartingAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
         }
 
         @Test
-        fun `a stack without a matching frame stays whole`() {
+        fun `a stack without a matching frame stays as it is`() {
             val callTree = tree {
                 "java.lang.Thread"(ownMs = 0) {
                     "org.junit.Runner"(ownMs = 3)
@@ -201,7 +226,7 @@ class CallTreeTest {
             expect("""
                 com.test.MyTest.invoke 10
                 java.lang.Thread.invoke;org.junit.Runner.invoke 3
-                """.trimIndent()) { callTree.withRootAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
+                """.trimIndent()) { callTree.withStacksStartingAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
         }
     }
 

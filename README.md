@@ -12,7 +12,7 @@ the console:
 * Uses thread stacktrace sampling, so the overhead is negligible. The accuracy
 is not that great, but it definitely can identify the bottleneck in your code.
 * IDE turns the console log into clickable links so you can navigate into your code easily
-* Can print one line per stack instead, for grep, scripts and flame-graph tools
+* Can print one line per stack instead, for AI agents, scripts and flame-graph tools
 * No Java agent, no attaching, no bytecode instrumentation; the only dependency is the Kotlin standard library.
 
 What it's not:
@@ -107,7 +107,7 @@ class ProfilingFilter : HttpFilter() {
     override fun doFilter(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
         SucklessProfiler().apply {
             coloredDump = true
-            pruneStacktraceTop = true
+            appPackages = listOf("com.example.ui.*")  // your views, not this filter's package
             dumpOnlyProfilingsLongerThan = Duration.ofSeconds(2)
         }.profile {
             chain.doFilter(request, response)
@@ -126,6 +126,7 @@ class MySlowTest {
     static void startProfiler() {
         profiler = new SucklessProfiler();
         profiler.setColoredDump(true);
+        profiler.setAppPackages(List.of("com.example.*"));
         profiler.start();
     }
 
@@ -141,7 +142,8 @@ class MySlowTest {
 This relies on JUnit running `@BeforeAll`, the tests and `@AfterAll` on one thread, which it does unless the tests run
 in parallel or under a `@Timeout` that runs them on a separate thread.
 
-The dump is named after the class which called `start()`, `MySlowTest` here, and its stacks start at the test methods,
+The dump is named after the class which called `start()`, `MySlowTest` here. `appPackages`, your app's package, starts
+its stacks at the test methods, wherever `start()` is called from: the test class, a base class or a JUnit extension,
 see [Where Every Stack Starts](#where-every-stack-starts). To profile every test on its own, start the profiler in
 `@BeforeEach` and name the dump after the test:
 `profiler.setName("MySlowTest." + testInfo.getTestMethod().orElseThrow().getName())`.
@@ -155,7 +157,8 @@ the ones worth tuning.
 The dump is a call tree by default. Every line is one stack frame, with the methods it called indented below it:
 
 * The header names what was profiled, the thread, how long it ran and how often it was sampled:
-  `Result of profiling of MySlowTest (thread main): 1617ms, 81 samples every 20ms`.
+  `Result of profiling of MySlowTest (thread main): 1617ms, 81 samples every 20ms`. The lines below it say which
+  frames are left out and where the stacks start, see [Where Every Stack Starts](#where-every-stack-starts).
 * `total` is the time spent in the method including everything it called; `own` is the time spent in the method
   itself. `own` is printed for the leaves and wherever it's not zero.
 * A `>` before a time, such as `>20ms`, marks a frame caught in a single sample only: the method may have run for
@@ -170,17 +173,22 @@ The dump is a call tree by default. Every line is one stack frame, with the meth
 ## Reading the Folded Stacks
 
 `profiler.dumpFormat = DumpFormatEnum.FoldedStacks` prints folded stacks instead of the tree: one line per distinct
-stack, the format flame-graph tools read, and grep, sort and awk read it as it is:
+stack. It's meant for AI agents and scripts rather than for your eyes: grep, sort and awk read it as it is, and it's
+async-profiler's [`collapsed` format](https://github.com/async-profiler/async-profiler/blob/master/docs/OutputFormats.md#output-formats),
+which flame-graph tools read:
 
 ```
 # suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
+# 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
+# stacks start at their outermost frame in appPackages [com.example.*]; 1210 ms (1.9%) is in stacks with no such frame
 com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
 com.example.CrmIT.logIn:45;com.example.LoginForm.login:78;com.example.LoginForm.fill:102 2650
 …
 # total 64070 ms; DB 9991 ms (15.6%)
 ```
 
-The first line names what was profiled, the thread, how long it ran, and how many samples were taken how often.
+The first line names what was profiled, the thread, how long it ran, and how many samples were taken how often. The
+next say which frames are left out and where the stacks start, see [Where Every Stack Starts](#where-every-stack-starts).
 Lines starting with `#` are comments, so the whole block can go into a flame-graph tool as it is.
 
 Every other line is one stack: its frames from the root, joined by `;`, then a space and the milliseconds the stack
@@ -193,6 +201,8 @@ may contain spaces.
   a lambda's, drops the address the JVM gives it, so that two runs compare: `Matcher$$Lambda/0x000070420500c5d8`
   reads `Matcher$$Lambda`.
 * Since every frame carries its line, two calls from the same method stay apart, as they do in the tree.
+* Unlike async-profiler's, the number is milliseconds rather than a sample count, and a class is dotted,
+  `java.io.DataOutputStream`, rather than `java/io/DataOutputStream`.
 * The [package collapsing](#hardsoft-stack-collapsing) applies, so a stack ends in the first JDK frame your code
   called, which says why it waited. `collapseBelowPercent`, `timeFormat` and `coloredDump` don't apply.
 
@@ -255,22 +265,35 @@ cause.
 
 ### Where Every Stack Starts
 
-The code calling `start()` is what you want to profile, so the frames which called it are left out: every stack starts
-at its outermost frame in the class which called `start()`, which is the test method in a JUnit test and the filter in
-a servlet filter. `Thread.run()`, the test runner and the web server don't show. A stack without such a frame, for
-example while JUnit runs between two tests, is shown whole.
+The frames which called the code under the profiler, such as `Thread.run()`, the test runner and the web server, are
+the same in every stack, so the dump leaves them out, and its header says so:
 
-To start the stacks elsewhere, list globs of the classes to start at; an empty list shows whole stacks:
-
-```java
-profiler.setRootAt(List.of("com.example.*"));
+```
+54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around(Node.java:139)
 ```
 
-### Pruning the Common Stack Top
+The cut stops at the method which called `start()`, so the code you profile always shows, even when every stack takes
+the same path through it, such as a request blocked in one JDBC call.
 
-Under a servlet filter, every stack still runs through the filter chain and the framework before it reaches your code.
-Setting `profiler.pruneStacktraceTop = true` removes the frames at the top which all stacks share, so the dump starts
-where your code starts to branch.
+That's all a `profile {}` block needs. In a JUnit test class, though, the stacks fork where JUnit calls `@BeforeAll`, the
+tests and `@AfterAll`, and every test still runs through some 40 frames of JUnit before it reaches the test method.
+`appPackages`, globs of your app's classes, starts every stack at its outermost frame of your app instead, which is the
+test method, wherever `start()` is called from:
+
+```java
+profiler.setAppPackages(List.of("com.example.*"));
+```
+
+A stack with no frame of your app, for example while JUnit runs between two tests or Spring starts, starts below the
+frames left out, and the header says how much time such stacks take:
+
+```
+Stacks start at their outermost frame in appPackages [com.example.*]; 28.5% of the time is in stacks with no such frame
+```
+
+Under a servlet filter, the filter is the outermost frame of your app in every stack, so list the packages of the code
+the filter calls, such as `com.example.ui.*`, and not the filter's own: the stacks then skip the filter chain and the
+framework and start in your views.
 
 ### Dumping Only Slow Runs
 
@@ -333,17 +356,17 @@ then the group for the shallowest stack frame wins (in this case your DAOs since
 
 ### Working With the Call Tree in Code
 
-`stop()` and `profile {}` return the `CallTree`, with nothing pruned or collapsed. `stop(false)`, or setting
+`stop()` and `profile {}` return the `CallTree`, with whole stacks and nothing collapsed. `stop(false)`, or setting
 `profiler.dump = false`, skips the dump, so you can print or examine the tree yourself:
 
 ```java
 final CallTree tree = profiler.stop(false);
-System.out.println(tree.withStacktraceTopPruned().prettyPrint());
+System.out.println(tree.withStacksStartingAt(new Glob(List.of("com.example.*"))).prettyPrint());
 final Map<String, Duration> totals = tree.calculateGroupTotals(Map.of("DB", List.of("org.postgresql.*")));
 ```
 
-From 0.6 on, `profiler.getCallTree()` returns the tree rooted, pruned and collapsed as the settings say, as it's
-dumped. `foldedStacks()` turns any tree into the folded stacks, for example into a file of their own:
+From 0.6 on, `profiler.getCallTree()` returns the tree as it's dumped: the shared frames left out, the stacks starting
+in `appPackages`, collapsed as the settings say. `foldedStacks()` turns any tree into the folded stacks, for example into a file of their own:
 
 ```java
 Files.writeString(Path.of("build", "MySlowTest.folded"), profiler.getCallTree().foldedStacks());

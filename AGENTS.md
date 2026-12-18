@@ -36,7 +36,7 @@ Every fact lives in exactly one of these; the others link to it.
 One package, `com.github.mvysny.sucklessprofiler`, no nested `AGENTS.md`. One line per file:
 
 - `SucklessProfiler.kt` — the public entry point: the settings, `start`/`stop`/`profile`, the dump; the sampler and its shared daemon executor.
-- `CallTree.kt` — the immutable result: re-rooting, pruning, collapsing, sorting, group totals, the pretty-printed tree and the folded stacks.
+- `CallTree.kt` — the immutable result: cutting the shared frames, re-rooting, collapsing, sorting, group totals, the pretty-printed tree and the folded stacks.
 - `Utils.kt` — class-name globbing and the ASCII tree drawer.
 - `Demo.kt` — the `main` behind `./gradlew run`.
 
