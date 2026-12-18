@@ -16,7 +16,7 @@ plugins {
 defaultTasks("clean", "build")
 
 group = "com.github.mvysny.sucklessprofiler"
-version = "0.6-SNAPSHOT"
+version = "0.6"
 
 application {
     mainClass = "com.github.mvysny.sucklessprofiler.DemoKt"

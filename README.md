@@ -53,7 +53,7 @@ Just add the following dependency to your Gradle script:
 
 ```kotlin
 dependencies {
-    implementation("com.github.mvysny.sucklessprofiler:suckless-profiler:0.5")
+    implementation("com.github.mvysny.sucklessprofiler:suckless-profiler:0.6")
 }
 ```
 
@@ -63,13 +63,13 @@ Maven:
         <dependency>
             <groupId>com.github.mvysny.sucklessprofiler</groupId>
             <artifactId>suckless-profiler</artifactId>
-            <version>0.5</version>
+            <version>0.6</version>
         </dependency>
     </dependencies>
 ```
 
-> Note: the Maven Central badge above shows the newest version. 0.5 runs on Java 8 or newer; the upcoming 0.6 needs Java 17
-> and Kotlin 2.2 or newer. Spring Boot pins the Kotlin version, so 0.6 needs Spring Boot 4.0 or newer.
+> Note: the Maven Central badge above shows the newest version. 0.6 needs Java 17 and Kotlin 2.2 or newer; 0.5 still runs
+> on Java 8 or newer. Spring Boot pins the Kotlin version, so 0.6 needs Spring Boot 4.0 or newer.
 
 Then, in your code, just call the following:
 
