@@ -1,5 +1,5 @@
-[![Join the chat at https://gitter.im/vaadin/vaadin-on-kotlin](https://badges.gitter.im/Join%20Chat.svg)](https://gitter.im/vaadin/vaadin-on-kotlin?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge)
-[![GitHub tag](https://img.shields.io/github/tag/mvysny/suckless-ascii-profiler.svg)](https://github.com/mvysny/suckless-ascii-profiler/tags)
+[![Maven Central](https://img.shields.io/maven-central/v/com.github.mvysny.sucklessprofiler/suckless-profiler)](https://central.sonatype.com/artifact/com.github.mvysny.sucklessprofiler/suckless-profiler)
+[![Build](https://github.com/mvysny/suckless-ascii-profiler/actions/workflows/gradle.yml/badge.svg)](https://github.com/mvysny/suckless-ascii-profiler/actions/workflows/gradle.yml)
 
 # Suckless ASCII Profiler
 
@@ -12,26 +12,29 @@ the console:
 * Uses thread stacktrace sampling, so the overhead is negligible. The accuracy
 is not that great, but it definitely can identify the bottleneck in your code.
 * IDE turns the console log into clickable links so you can navigate into your code easily
+* No Java agent, no attaching, no bytecode instrumentation; the only dependency is the Kotlin standard library.
 
 What it's not:
 
 * Remote profiler - cannot connect to a remote JVM
 * Debugger
 * It doesn't gather JVM/system statistics like CPU usage, memory usage and/or disk usage.
+* Multi-thread profiler - it samples only the thread that called `start()`. Work handed off to other threads
+  (executors, `CompletableFuture`, coroutines on another dispatcher, async servlets) shows up as that thread waiting.
 * You need an initial hunch on where your code is actually slow, so that you can place the `profile` method around the code.
 
-Please see [the introductionary video](https://www.youtube.com/watch?v=LhPLXStYePw) for more details.
+Please see [the introductory video](https://www.youtube.com/watch?v=LhPLXStYePw) for more details.
 
 ## Demo
 
-We're going to profile the [example main method](src/main/kotlin/com/github/mvysny/sucklessprofiler/SucklessProfiler.kt#L301) which looks like this:
+We're going to profile the [demo main method](src/main/kotlin/com/github/mvysny/sucklessprofiler/Demo.kt) which looks like this:
 ```kotlin
 Thread.sleep(500)
-println(URL("https://aedict-online.eu").readText())
+println(URI("https://aedict-online.eu").toURL().readText())
 Thread.sleep(500)
 ```
 
-Simply type this into your console:
+Simply type this into your console (the demo downloads a web page, so it needs network access):
 
 ```bash
 git clone https://github.com/mvysny/suckless-ascii-profiler
@@ -39,16 +42,17 @@ cd suckless-ascii-profiler
 ./gradlew run
 ```
 
-And you should see the output similar to the screenshot above.
+After the page's HTML you should see a dump like the screenshot above, which is this demo's. The demo prints times
+in milliseconds; the default is percentages.
 
 ## Usage
 
 The profiler is in Maven Central, so it's very easy to add to your project.
 Just add the following dependency to your Gradle script:
 
-```groovy
+```kotlin
 dependencies {
-    implementation "com.github.mvysny.sucklessprofiler:suckless-profiler:x.y"
+    implementation("com.github.mvysny.sucklessprofiler:suckless-profiler:0.5")
 }
 ```
 
@@ -58,22 +62,27 @@ Maven:
         <dependency>
             <groupId>com.github.mvysny.sucklessprofiler</groupId>
             <artifactId>suckless-profiler</artifactId>
-            <version>x.y</version>
+            <version>0.5</version>
         </dependency>
     </dependencies>
 ```
 
-> Note: please see the latest tag name above for the newest version
-
+> Note: the Maven Central badge above shows the newest version. 0.5 runs on Java 8 or newer; the upcoming 0.6 needs Java 17 or newer.
 
 Then, in your code, just call the following:
 
 ```java
 final SucklessProfiler p = new SucklessProfiler();
 p.start();
-callMethodYouNeedToProfile();
-p.stop();  // this will dump the profiling info into the console
+try {
+    callMethodYouNeedToProfile();
+} finally {
+    p.stop();  // this will dump the profiling info into the console
+}
 ```
+
+`start()` profiles the thread which calls it. Always call `stop()`: until then the profiler keeps sampling that thread
+and keeps every sample in memory. A profiler instance profiles only once; create a new one for every run.
 
 or in Kotlin:
 
@@ -82,24 +91,25 @@ SucklessProfiler().apply {
     coloredDump = true
 }.profile {
     Thread.sleep(500)
-    println(URL("https://aedict-online.eu").readText())
+    println(URI("https://aedict-online.eu").toURL().readText())
     Thread.sleep(500)
-}   // this will call the stop() method and will dump the profiling info into the console 
+}   // this will call the stop() method and will dump the profiling info into the console
 ```
 
-or in your (Vaadin) Servlet:
+If the block throws, `profile {}` stops the profiler without dumping anything.
+
+or around every request of your servlet app (a Vaadin app included):
 
 ```kotlin
-@WebServlet(urlPatterns = arrayOf("/*"), name = "MyUIServlet", asyncSupported = true)
-@VaadinServletConfiguration(ui = MyUI::class, productionMode = false)
-class MyUIServlet : VaadinServlet() {
-    override fun service(request: HttpServletRequest?, response: HttpServletResponse?) {
+@WebFilter(urlPatterns = ["/*"], asyncSupported = true)
+class ProfilingFilter : HttpFilter() {
+    override fun doFilter(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
         SucklessProfiler().apply {
             coloredDump = true
-            pruneStacktraceBottom = true
+            pruneStacktraceTop = true
             dumpOnlyProfilingsLongerThan = Duration.ofSeconds(2)
         }.profile {
-            super.service(request, response)
+            chain.doFilter(request, response)
         }
     }
 }
@@ -108,56 +118,110 @@ class MyUIServlet : VaadinServlet() {
 or in your JUnit tests:
 
 ```java
-public abstract class AbstractTest {
+class MySlowTest {
     private static SucklessProfiler profiler;
 
-    @BeforeClass
-    public static void startProfiler() {
+    @BeforeAll
+    static void startProfiler() {
         profiler = new SucklessProfiler();
         profiler.setColoredDump(true);
         profiler.setPruneStacktraceTop(true);
         profiler.start();
     }
 
-    @AfterClass
-    public static void dumpProfiler() {
-        profiler.stop(true);
+    @AfterAll
+    static void dumpProfiler() {
+        profiler.stop();
     }
+
+    // your tests
 }
 ```
 
-# How To Use / General Tips
+This relies on JUnit running `@BeforeAll`, the tests and `@AfterAll` on one thread, which it does unless the tests run
+in parallel or under a `@Timeout` that runs them on a separate thread.
 
-## Globbing / Class Matching
+Every setting is a property of `SucklessProfiler`, documented together with its default in
+[SucklessProfiler.kt](src/main/kotlin/com/github/mvysny/sucklessprofiler/SucklessProfiler.kt); the tips below show
+the ones worth tuning.
+
+## Reading the Dump
+
+Every line of the dump is one stack frame, with the methods it called indented below it:
+
+* `total` is the time spent in the method including everything it called; `own` is the time spent in the method
+  itself. `own` is printed for the leaves and wherever it's not zero.
+* A `>` before a time, such as `>20ms`, marks a frame caught in a single sample only: the method may have run for
+  anything between 0 and twice the sampling period, so don't trust that number.
+* Times are percentages of the whole profiling time by default, and the longest call goes first.
+* A method shows up once per line of it which was running: the demo's `profilingDemo()` appears three times, once
+  for each of its lines.
+* The right column is the frame exactly as a stack trace prints it, so your IDE turns it into a link to that line.
+* The `Total:` line at the bottom sums the time spent in groups of libraries, see
+  [Getting Summary Overview](#getting-summary-overview-where-your-app-spends-most-time).
+
+## How To Use / General Tips
+
+### Globbing / Class Matching
 
 All follow-up tips use class name matching, so it's best to show some examples for that:
 
 * `java.*` will match `java.lang.String` and `java.io.BufferedReader` but not `javax.net.SocketFactory`
 * `java.lang.String` will only match `java.lang.String` and not `java.lang.StringBuilder`
+* `*Dao` will match every class whose name ends with `Dao`, in any package
+* `com.example.Outer$*` will match the classes nested in `com.example.Outer`
 
-## Hard/Soft Stack Collapsing
+A glob must match the whole class name: `*` matches any characters, dots included, and every other character matches
+itself. A frame names the class which
+declares the method, so a method inherited from a superclass is matched by the superclass's name.
 
-If the call ends in one of `java.*` classes, it probably ends up in Java built-in class as `java.util.Map` which we do not want to dig into
-and profile its internals. We want to collapse the call node (all sub-calls will simply be counted towards the own time of this method).
+### Hard/Soft Stack Collapsing
 
-The difference between soft and hard collapsing is that soft-collapsing `java.*` won't collapse for example
-reflection calls like `java.lang.Method`,
-since the stack trace continues with your app's logic which is not `java.*`.
+We generally don't want to dig into the internals of library classes such as `java.util.HashMap`. Collapsing a frame
+removes everything it called from the dump, and counts that time towards the frame's own time.
+
+`profiler.collapsePackagesSoft` lists the soft-collapsed globs, by default the packages of the JDK and of the Kotlin
+standard library. A frame is soft-collapsed only if it and everything it called match these globs. Therefore
+soft-collapsing `java.*` won't collapse a reflection call like `java.lang.reflect.Method.invoke()`, since the stack
+trace continues with your app's logic which is not `java.*`.
+
+`profiler.collapsePackagesHard` is empty by default. A frame matching any of its globs is collapsed whatever it called:
+
+```kotlin
+profiler.collapsePackagesHard.add("com.zaxxer.hikari.*")
+```
 
 Adding `java.*` to hard collapse would collapse all reflection calls which potentially continue executing
 your app's logic, which is generally not what you want to do. However, hard-collapsing
 terminal libraries like JDBC drivers is generally okay to do.
 
-## Time-based Stack Collapsing
+### Time-based Stack Collapsing
 
 If you need the general overview of where your app spends most of the time, you don't
 need to include all those 1-ms methods into your stack trace. You can therefore set
 `profiler.collapseBelowPercent` variable to e.g. 5 (it's `0` by default) - that will
-collapse all methods whose run time is below 5% of the total profile time.
+collapse all methods whose total time is below 5% of the total profile time: such a method stays in the dump,
+but everything it called is counted towards its own time.
 
-## Getting Summary Overview Where Your App Spends Most Time
+### Pruning the Common Stack Top
 
-After the dump is printed on `profiler.stop(true)`, the last line looks like following:
+A servlet request or a JUnit test runs deep inside a stack of `Thread.run()`, the web server or the test runner, the
+filter chain, and so on. Setting `profiler.pruneStacktraceTop = true` removes the frames which all samples share, so
+the dump starts where your code starts to branch.
+
+### Dumping Only Slow Runs
+
+Profiling every request with `profiler.dumpOnlyProfilingsLongerThan = Duration.ofSeconds(2)` prints nothing for
+the requests which took less than 2 seconds, so that only the slow ones fill your console.
+
+### Milliseconds Instead of Percentages
+
+`profiler.timeFormat = TimeFormatEnum.Millis` prints times as `250ms` instead of `25%`. If the `at …` column is too
+far to the right, or the frames run into it, change `profiler.leftPaneSizeChars` (100 by default).
+
+### Getting Summary Overview Where Your App Spends Most Time
+
+After the dump is printed on `profiler.stop()`, the line below it looks like the following:
 
 ```
 Total: 100ms [DB: 25ms (25%), IO/Net: 10ms (10%)]
@@ -166,16 +230,19 @@ Total: 100ms [DB: 25ms (25%), IO/Net: 10ms (10%)]
 The profiler will sum up durations of certain call stacks, which will give you a nice
 overall statistics. By default the following groups are supported:
 
-* DB - sums time spent in the JDBC driver. The following call stacks are considered: `"com.zaxxer.hikari.*", "org.mariadb.jdbc.*", "org.h2.*", "com.mysql.jdbc.*", "org.postgresql.*"`
+* DB - sums time spent in the connection pool and in the JDBC driver. The following call stacks are considered: `"com.zaxxer.hikari.*", "org.mariadb.jdbc.*", "org.h2.*", "com.mysql.cj.*", "com.mysql.jdbc.*", "org.postgresql.*"`
 * IO/Net - sums time spent in I/O or network. The following call stacks are considered: `"java.io.*", "java.net.*", "javax.net.*"`
 
-You can define your own groups, simply by adding stuff into the `profiler.groupTotals` map as follows:
+Only the groups with some time spent are printed. You can define your own groups, simply by adding stuff into the
+`profiler.groupTotals` map as follows:
 
 ```kotlin
 profiler.groupTotals["Password Hashing"] = listOf("my.project.BCryptPasswordEncoder")
 ```
 
-### Overlapping Groups
+Collapsing doesn't affect the group totals: they are calculated from the full call tree.
+
+#### Overlapping Groups
 
 A slice of time is always counted towards one group at most.
 
@@ -185,24 +252,37 @@ When the groups overlap (they match the same class + method), first one in the o
 When the groups target different parts of the call stack (e.g. you add groups both for JDBC and for your DAOs),
 then the group for the shallowest stack frame wins (in this case your DAOs since they're calling JDBC and they're closer up the call stack).
 
-# About Stacktrace Sampling
+### Working With the Call Tree in Code
 
-A thread stacktrace is captured every 20ms (configurable) into a list of stacktrace samples. That list
+`stop()` and `profile {}` return the `CallTree`, with nothing pruned or collapsed. `stop(false)`, or setting
+`profiler.dump = false`, skips the dump, so you can print or examine the tree yourself:
+
+```java
+final CallTree tree = profiler.stop(false);
+System.out.println(tree.withStacktraceTopPruned().prettyPrint());
+final Map<String, Duration> totals = tree.calculateGroupTotals(Map.of("DB", List.of("org.postgresql.*")));
+```
+
+From 0.6 on, `profiler.getCallTree()` returns the tree pruned and collapsed as the settings say, as it's dumped.
+
+## About Stacktrace Sampling
+
+A thread stacktrace is captured every 20ms (`profiler.sampleEachMs`) into a list of stacktrace samples. That list
 is afterwards converted to a tree, and the time spent is assigned. The Stacktrace Sampling method of
 profiling is non-intrusive: for example
 you don't have to start a Java agent, as opposed to the tracing method (where every method is intercepted and call
 statistics are stored - very accurate but very slow and often unnecessary). Stacktrace Sampling will thus profile a real code execution.
 
 Stacktrace sampling is also unfortunately quite inaccurate. Sampling stacktrace every 20ms means that we have no idea what's going
-on during those 20ms inbetween samplings. Thus, if a method is sampled only once, we cannot check whether
-the method took less than 1ms to run, or whether it took 39ms. To remedy this, you can increase the sampling rate to 10ms
-(or even 2ms) to obtain more accurate results while still maintaining quite minor performance hit. However, this is often not required.
+on during those 20ms in between samplings. Thus, if a method is sampled only once, we cannot check whether
+the method took less than 1ms to run, or whether it took 39ms. To remedy this, you can sample more often, every 10ms
+(or even 2ms on JDK 21 or newer, see [Overhead](#overhead)), to obtain more accurate results while still maintaining
+quite minor performance hit. However, this is often not required.
 
 Usually what you hunt for is the place where your code spends 200ms or more. And that is something we can
 detect with high accuracy. If a method is present in multiple samplings, then there is a high
-probability that that method was running quite long. Of course there is also the possibility that
-the method was called repeatedly, ran shortly and was captured in multiple stack samplings,
-but the probability of this is very low.
+probability that that method was running quite long. If instead a short method was called many times from the same
+line, the samples add up: its total is then the time all those calls took together, which is just as worth knowing.
 
 In order to obtain the stacktrace, the JVM must reach a safepoint; a thread may run for
 just a bit until it hits the safepoint, and therefore the terminal method
@@ -212,26 +292,30 @@ until they reach a safepoint.
 
 To conclude:
 
-* Ignore methods present in just one sample (they are marked with the less-than sign, such as >1%)
+* Ignore methods present in just one sample (they are marked with the `>` sign, such as `>1%`)
 * Focus on long-running methods, and dissect them until you find a culprit
 * Remember that there is a probability that the profiler is lying to you :-)
-* Use Intellij's [Async Profiler](https://blog.jetbrains.com/idea/2018/09/intellij-idea-2018-3-eap-git-submodules-jvm-profiler-macos-and-linux-and-more/)
-  to obtain accurate profiling data.
+* For accurate profiling data, use a profiler which doesn't wait for safepoints, such as
+  [async-profiler](https://github.com/async-profiler/async-profiler) or the JDK's own
+  [Flight Recorder](https://openjdk.org/jeps/328); IntelliJ IDEA's built-in profiler runs either of them.
 
 ### Overhead
 
 The overhead is very low as compared to tracing, yet there still is a very minor overhead:
 
-* The profiler will start 3 threads per JVM for its own purpose, to collect samples.
-* During the sampling, the stacktrace samples are stored in-memory
-* Taking a thread stack trace will pause the sampled JVM thread briefly
+* The profiler starts up to 3 daemon threads per JVM, shared by all profiler instances, to collect samples.
+* During the sampling, the stacktrace samples are stored in-memory: with the default settings, 50 full stack traces
+  per second.
+* Taking a thread stack trace pauses the JVM briefly.
 
 Thus, the profiler will use a bit of CPU and memory. However, as long as your app is not eating 100%
 CPU and is not taking nearly all of your JVM's memory, this overhead will not slow down your app.
-Your app will be slowed down by the JVM being paused while the stack trace is taken, however this
-pause is generally just a couple of nanoseconds and therefore negligible.
 
-# License
+The pause while the stack trace is taken depends on the JDK. On JDK 21 and newer it pauses only the sampled thread, for
+a few tens of microseconds; negligible. On JDK 17 every sample pauses all threads of the JVM at a global safepoint,
+for around 0.2ms: about 1% of the time at the default 20ms, but 10% if you sample every 2ms.
+
+## License
 
 Copyright 2019 Martin Vysny
 

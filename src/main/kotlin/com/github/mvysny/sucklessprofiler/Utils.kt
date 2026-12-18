@@ -3,13 +3,15 @@ package com.github.mvysny.sucklessprofiler
 import java.time.Duration
 
 /**
- * A glob matching class names. Examples:
+ * A glob matching whole class names: `*` stands for any characters, dots included; every other character matches
+ * itself. Examples:
  * * `java.*` will match `java.lang.String` and `java.io.BufferedReader` but not `javax.net.SocketFactory`
+ * * `com.example.Outer$*` will match the classes nested in `com.example.Outer`
  * @property globs a list of globs; any item from the list matches. If empty, the glob will match nothing.
  */
 class Glob(val globs: List<String>) {
     private val regex: Regex = globs
-            .joinToString("|") { it.replace(".", "\\.").replace("*", ".*") }
+            .joinToString("|") { glob -> glob.split('*').joinToString(".*") { Regex.escape(it) } }
             .toRegex()
     override fun toString() = "Glob($globs)"
     /**

@@ -35,6 +35,13 @@ class GlobTest {
     }
 
     @Test
+    fun `nested class matching`() {
+        expect(true) { "com.example.Outer\$Inner".toGlob().matches("com.example.Outer\$Inner") }
+        expect(true) { "com.example.Outer$*".toGlob().matches("com.example.Outer\$Inner") }
+        expect(false) { "com.example.Outer$*".toGlob().matches("com.example.OuterImpl") }
+    }
+
+    @Test
     fun `match-nothing`() {
         expect(false) { Glob.MATCH_NOTHING.matches("java.lang.String") }
         expect(false) { Glob.MATCH_NOTHING.matches("com.zaxxer.hikari.pool.HikariProxyConnection") }

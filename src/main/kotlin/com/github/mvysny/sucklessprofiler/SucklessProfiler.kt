@@ -81,7 +81,7 @@ class SucklessProfiler {
      * If the call ends in one of these classes, just collapse the call node (all sub-calls will simply be counted towards the own time of this method).
      * Useful for `java.*` since we typically don't want to profile Java built-in classes.
      *
-     * The difference between this and [collapsePackagesHard] is that soft-collapsing `java.*` won't collapse `java.lang.Method`
+     * The difference between this and [collapsePackagesHard] is that soft-collapsing `java.*` won't collapse `java.lang.reflect.Method.invoke()`
      * since the stack trace continues with your app's logic which is not `java.*`.
      *
      * All [collapsePackagesHard] packages are automatically included in this list.
@@ -93,7 +93,7 @@ class SucklessProfiler {
      * be counted towards the own time of the callee method. For example: `com.zaxxer.hikari.*` hard-truncates the HikariCP and the JDBC
      * driver stacktrace which we typically don't want to profile and it would just pollute the profiled call tree.
      *
-     * Use with care. This glob hard-collapses any matching node which may be unwanted. For example `java.*` would collapse `java.lang.Method`
+     * Use with care. This glob hard-collapses any matching node which may be unwanted. For example `java.*` would collapse `java.lang.reflect.Method.invoke()`
      * even though it's a reflective call to your app's logic which you want to profile.
      */
     var collapsePackagesHard: MutableList<String> = mutableListOf()
@@ -105,13 +105,13 @@ class SucklessProfiler {
      * towards IO rather than towards the "Net".
      */
     var groupTotals: MutableMap<String, List<String>> = mapOf(
-        "DB" to listOf("com.zaxxer.hikari.*", "org.mariadb.jdbc.*", "org.h2.*", "com.mysql.jdbc.*", "org.postgresql.*"),
+        "DB" to listOf("com.zaxxer.hikari.*", "org.mariadb.jdbc.*", "org.h2.*", "com.mysql.cj.*", "com.mysql.jdbc.*", "org.postgresql.*"),
         "IO/Net" to listOf("java.io.*", "java.net.*", "javax.net.*")
     ).toMutableMap()
 
     /**
-     * Sample the thread stacktrace each 20 milliseconds by default. Since the profiler introduces very low overhead,
-     * even values as low as 2 milliseconds may be reasonable.
+     * How often to sample the profiled thread's stack trace, in milliseconds. On JDK 21+ even 2 is reasonable; on
+     * JDK 17 every sample pauses the whole JVM, so stay at 10 or above there (the README's "Overhead" has the numbers).
      */
     var sampleEachMs: Int = 20
 
