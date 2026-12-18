@@ -33,12 +33,20 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
         override fun hashCode(): Int = element.hashCode()
 
         /**
-         * Prunes a path with no fork from this node down into its children.
+         * Prunes a path with no fork from this node down into its children. A frame with own time is a fork, since
+         * some samples end there.
          */
         fun withStacktraceTopPruned(): Node = when {
-            children.size == 1 -> children.first().withStacktraceTopPruned()
+            children.size == 1 && ownTime == Duration.ZERO -> children.first().withStacktraceTopPruned()
             else -> this
         }
+
+        /**
+         * Merges [other], a node of the same [element] reached along another path, into one node; children of the
+         * same element merge the same way.
+         */
+        internal fun mergedWith(other: Node): Node =
+            Node(element, (children + other.children).merged(), ownTime + other.ownTime, occurrences + other.occurrences)
 
         /**
          * Creates a new node which is collapsed - it has no children and [ownTime] equal to [totalTime]
@@ -58,6 +66,34 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
      * Prunes a path with no fork from this node down into its children.
      */
     fun withStacktraceTopPruned() = CallTree(totalTime, roots.map { it.withStacktraceTopPruned() } , sampleCount)
+
+    /**
+     * Returns a tree whose every stack starts at its outermost frame matching [glob], without the frames which called
+     * it; a stack with no matching frame stays whole. A frame reached along several paths becomes one root.
+     * ```
+     * tree.withRootAt("com.example.CrmIT".toGlob())   // starts at the test methods instead of Thread.run()
+     * ```
+     */
+    fun withRootAt(glob: Glob): CallTree {
+        val rooted = mutableListOf<Node>()
+        /**
+         * Returns what remains of [node] once the subtrees under a matching frame moved to [rooted], or null if nothing.
+         */
+        fun detach(node: Node): Node? {
+            if (glob.matches(node.element)) {
+                rooted += node
+                return null
+            }
+            val children: List<Node> = node.children.mapNotNull { detach(it) }
+            val childOccurrences: Int = node.children.sumOf { it.occurrences }
+            val endsHere: Boolean = node.ownTime > Duration.ZERO || node.occurrences > childOccurrences
+            if (children.isEmpty() && !endsHere) return null
+            val detachedOccurrences: Int = childOccurrences - children.sumOf { it.occurrences }
+            return node.copy(children = children, occurrences = node.occurrences - detachedOccurrences)
+        }
+        val remaining: List<Node> = roots.mapNotNull { detach(it) }
+        return CallTree(totalTime, (rooted + remaining).merged(), sampleCount)
+    }
 
     /**
      * Returns a new stack tree with nodes matching given pair of globs collapsed.
@@ -150,6 +186,54 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
     }
 
     /**
+     * Returns one line per distinct stack, largest first: its frames from the root, joined by `;`, then a space and its
+     * milliseconds. Flame-graph tools read this "folded stacks" format:
+     * ```
+     * com.example.Main.main:12;com.example.Dao.find:31;java.net.SocketInputStream.read:68 640
+     * com.example.Main.main:14 20
+     * ```
+     * Every frame with own time ends a stack, so the lines add up to the roots' total time. A frame reads
+     * `class.method:line`, without the line when it is unknown; a lambda's class drops the address the JVM gives it,
+     * `Foo$$Lambda/0x0000…` reads `Foo$$Lambda`, so that two runs compare.
+     */
+    fun foldedStacks(): String = buildString { foldedStacksTo(this) }
+
+    /**
+     * Appends [foldedStacks] to [sb].
+     */
+    fun foldedStacksTo(sb: StringBuilder) {
+        val stacks = mutableListOf<Pair<String, Long>>()
+        val path = mutableListOf<String>()
+        fun walk(node: Node) {
+            path += node.element.toFoldedFrame()
+            if (node.ownTime > Duration.ZERO) {
+                stacks += path.joinToString(";") to node.ownTime.toMillis()
+            }
+            node.children.forEach { walk(it) }
+            path.removeAt(path.lastIndex)
+        }
+        roots.forEach { walk(it) }
+        for (stack in stacks.sortedByDescending { it.second }) {
+            sb.append(stack.first).append(' ').append(stack.second).append('\n')
+        }
+    }
+
+    /**
+     * Returns the outermost calls under [minTotalTime] which called anything: collapsing below [minTotalTime] hides
+     * what they called.
+     */
+    internal fun callsCollapsedBelow(minTotalTime: Duration): List<Node> = buildList {
+        fun walk(node: Node) {
+            if (node.totalTime >= minTotalTime) {
+                node.children.forEach { walk(it) }
+            } else if (node.children.isNotEmpty()) {
+                add(node)
+            }
+        }
+        roots.forEach { walk(it) }
+    }
+
+    /**
      * Calculates summary durations of various libraries, represented as package matcher [Glob]s.
      *
      * Note: if a package is matched for one group, the algorithm does not dig deeper into child stack traces! Therefore, if your class
@@ -189,6 +273,28 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
      * Returns a copy of this call tree, with all nodes sorted longest [Node.totalTime] first.
      */
     fun sortedLongestFirst(): CallTree = sortedWith(compareBy { -it.totalTime.toMillis() })
+}
+
+/**
+ * Merges the nodes of the same [CallTree.Node.element] into one, keeping the order of their first occurrence.
+ */
+private fun List<CallTree.Node>.merged(): List<CallTree.Node> {
+    val byElement = LinkedHashMap<StackTraceElement, CallTree.Node>()
+    for (node in this) {
+        byElement.merge(node.element, node) { a, b -> a.mergedWith(b) }
+    }
+    return byElement.values.toList()
+}
+
+private val hiddenClassAddress = Regex($$"""(\$\$Lambda)(\$\d+)?/0x\p{XDigit}+|/0x\p{XDigit}+""")
+
+/**
+ * The frame as [CallTree.foldedStacks] writes it: `com.example.Foo.bar:42`. A hidden class drops its address, and a
+ * lambda JDK 17's counter too: `Foo$$Lambda$14/0x0000000800c03000` reads `Foo$$Lambda`.
+ */
+internal fun StackTraceElement.toFoldedFrame(): String {
+    val clazz: String = className.replace(hiddenClassAddress) { it.groupValues[1] }
+    return if (lineNumber >= 0) "$clazz.$methodName:$lineNumber" else "$clazz.$methodName"
 }
 
 /**

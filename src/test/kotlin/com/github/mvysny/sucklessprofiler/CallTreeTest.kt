@@ -6,15 +6,16 @@ import java.time.Duration
 import kotlin.test.expect
 
 class TreeBuilder {
-    private val nodes = mutableListOf<Pair<String, TreeBuilder>>()
-    operator fun String.invoke(block: TreeBuilder.()->Unit = {}) {
+    private class Frame(val className: String, val ownMs: Long, val children: TreeBuilder)
+    private val nodes = mutableListOf<Frame>()
+    operator fun String.invoke(ownMs: Long = 1, block: TreeBuilder.()->Unit = {}) {
         val treeBuilder = TreeBuilder()
         treeBuilder.block()
-        nodes.add(this to treeBuilder)
+        nodes.add(Frame(this, ownMs, treeBuilder))
     }
-    private fun Pair<String, TreeBuilder>.toNode() =
-            CallTree.Node(java.lang.StackTraceElement(first, "invoke", null, -1),
-                second.toNodes(), Duration.ofMillis(1), 1)
+    private fun Frame.toNode() =
+            CallTree.Node(java.lang.StackTraceElement(className, "invoke", null, -1),
+                children.toNodes(), Duration.ofMillis(ownMs), 1)
 
     internal fun toNodes(): List<CallTree.Node> = nodes.map { it.toNode() }
 }
@@ -48,13 +49,125 @@ class CallTreeTest {
 
     fun `prune`() {
         val callTree = tree {
-            "com.test.Main" {
-                "com.test.Fun" {
+            "com.test.Main"(ownMs = 0) {
+                "com.test.Fun"(ownMs = 0) {
                     "com.test.Fun2"()
                 }
             }
         }
         expect("""\-Fun2.invoke(): total >1% / own >1%       at com.test.Fun2.invoke(Unknown Source)""") { callTree.withStacktraceTopPruned().prettyPrint().trim() }
+    }
+
+    @Test
+    fun `prune stops at a frame with own time`() {
+        val callTree = tree {
+            "com.test.Main"(ownMs = 0) {
+                "com.test.Fun"(ownMs = 3) {
+                    "com.test.Fun2"(ownMs = 5)
+                }
+            }
+        }
+        expect("""
+            com.test.Fun.invoke;com.test.Fun2.invoke 5
+            com.test.Fun.invoke 3
+            """.trimIndent()) { callTree.withStacktraceTopPruned().foldedStacks().trim() }
+    }
+
+    @Nested
+    inner class FoldedStacks {
+        @Test
+        fun `one line per stack, largest first`() {
+            val callTree = tree {
+                "com.test.Main"(ownMs = 0) {
+                    "com.test.Dao"(ownMs = 30)
+                    "com.test.Service"(ownMs = 50) {
+                        "java.lang.Thread"(ownMs = 20)
+                    }
+                }
+            }
+            expect("""
+                com.test.Main.invoke;com.test.Service.invoke 50
+                com.test.Main.invoke;com.test.Dao.invoke 30
+                com.test.Main.invoke;com.test.Service.invoke;java.lang.Thread.invoke 20
+                """.trimIndent()) { callTree.foldedStacks().trim() }
+        }
+
+        @Test
+        fun `a frame carries its line, never the module`() {
+            expect("java.lang.Thread.run:833") {
+                StackTraceElement("app", "java.base", "17", "java.lang.Thread", "run", "Thread.java", 833).toFoldedFrame()
+            }
+            expect("com.example.Foo.bar") { StackTraceElement("com.example.Foo", "bar", null, -1).toFoldedFrame() }
+            expect("java.lang.Thread.sleep0") { StackTraceElement("java.lang.Thread", "sleep0", null, -2).toFoldedFrame() }
+        }
+
+        @Test
+        fun `hidden classes drop their address`() {
+            expect("com.example.Matcher\$\$Lambda.apply") {
+                StackTraceElement("com.example.Matcher\$\$Lambda/0x000070420500c5d8", "apply", null, -1).toFoldedFrame()
+            }
+            expect("com.example.Matcher\$\$Lambda.apply") {
+                StackTraceElement("com.example.Matcher\$\$Lambda\$14/0x0000000800c03000", "apply", null, -1).toFoldedFrame()
+            }
+            expect("java.lang.invoke.LambdaForm\$MH.invoke") {
+                StackTraceElement("java.lang.invoke.LambdaForm\$MH/0x0000000800c04000", "invoke", null, -1).toFoldedFrame()
+            }
+        }
+    }
+
+    @Nested
+    inner class RootAt {
+        @Test
+        fun `stacks start at the outermost matching frame`() {
+            val callTree = tree {
+                "java.lang.Thread"(ownMs = 0) {
+                    "org.junit.Runner"(ownMs = 0) {
+                        "com.test.MyTest"(ownMs = 0) {
+                            "com.test.Dao"(ownMs = 10)
+                        }
+                    }
+                    "org.junit.Other"(ownMs = 0) {
+                        "com.test.MyTest"(ownMs = 5) {
+                            "com.test.MyTest"(ownMs = 7)
+                        }
+                    }
+                }
+            }
+            expect("""
+                com.test.MyTest.invoke;com.test.Dao.invoke 10
+                com.test.MyTest.invoke;com.test.MyTest.invoke 7
+                com.test.MyTest.invoke 5
+                """.trimIndent()) { callTree.withRootAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
+        }
+
+        @Test
+        fun `a stack without a matching frame stays whole`() {
+            val callTree = tree {
+                "java.lang.Thread"(ownMs = 0) {
+                    "org.junit.Runner"(ownMs = 3)
+                    "com.test.MyTest"(ownMs = 10)
+                }
+            }
+            expect("""
+                com.test.MyTest.invoke 10
+                java.lang.Thread.invoke;org.junit.Runner.invoke 3
+                """.trimIndent()) { callTree.withRootAt("com.test.MyTest".toGlob()).foldedStacks().trim() }
+        }
+    }
+
+    @Test
+    fun `calls collapsed below a threshold`() {
+        val callTree = tree {
+            "com.test.Main"(ownMs = 0) {
+                "com.test.Big"(ownMs = 50) {
+                    "com.test.Small"(ownMs = 1) {
+                        "com.test.Leaf"(ownMs = 2)
+                    }
+                }
+                "com.test.Tiny"(ownMs = 2)
+            }
+        }
+        expect(listOf("com.test.Small")) { callTree.callsCollapsedBelow(Duration.ofMillis(5)).map { it.element.className } }
     }
 
     @Nested

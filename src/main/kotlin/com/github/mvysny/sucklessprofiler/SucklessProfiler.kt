@@ -27,6 +27,29 @@ enum class TimeFormatEnum {
 }
 
 /**
+ * What [SucklessProfiler.dump] prints.
+ */
+enum class DumpFormatEnum {
+    /**
+     * The call tree, a frame per line with its total and own time, for reading in a console.
+     */
+    Tree,
+
+    /**
+     * One line per distinct stack, the "folded stacks" format flame-graph tools read, for grep and scripts:
+     * ```
+     * # suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
+     * com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
+     * …
+     * # total 64070 ms; DB 9991 ms (15.6%)
+     * ```
+     * The lines are [CallTree.foldedStacks]: every stack, largest first, adding up to the `# total`. Ignores
+     * [SucklessProfiler.collapseBelowPercent], [SucklessProfiler.timeFormat] and [SucklessProfiler.coloredDump].
+     */
+    FoldedStacks
+}
+
+/**
  * The profiler. Create a new instance, configure it, then call [start]+[stop] or [profile].
  *
  * Every profiler instance can be used only once. Calling [start] multiple times leads to undefined results.
@@ -41,31 +64,65 @@ class SucklessProfiler {
      */
     private var startedAt: Long? = null
     /**
+     * The class which called [start]: the default [name] and [rootAt].
+     */
+    private lateinit var callerClassName: String
+    /**
      * The raw call tree captured by this profiler. Only accessible after [stop] has been called.
-     * Not pruned nor collapsed.
+     * Not rooted, pruned nor collapsed.
      */
     lateinit var rawCallTree: CallTree
         private set
 
     /**
-     * Returns the call tree:
-     * * pruned if [pruneStacktraceTop]
-     * * collapsed according to [collapsePackagesSoft] and [collapsePackagesHard]
-     * * collapsed according to [collapseBelowPercent]
+     * The call tree as the dump shows it: [rawCallTree] rooted at [rootAt], pruned if [pruneStacktraceTop], collapsed
+     * per [collapsePackagesSoft], [collapsePackagesHard] and [collapseBelowPercent], sorted if [sortLongestFirst].
      * Only accessible after [stop] has been called.
      */
-    val callTree: CallTree get() {
-        var collapsedPrunedCallTree = rawCallTree
+    val callTree: CallTree get() = callTreeAboveThreshold.collapsedBelowThreshold()
+
+    /**
+     * [callTree] before [collapseBelowPercent] applies.
+     */
+    private val callTreeAboveThreshold: CallTree get() {
+        var tree: CallTree = rawCallTree.withRootAt(Glob(rootAt ?: listOf(callerClassName)))
         if (pruneStacktraceTop) {
-            collapsedPrunedCallTree = collapsedPrunedCallTree.withStacktraceTopPruned()
+            tree = tree.withStacktraceTopPruned()
         }
-        collapsedPrunedCallTree = collapsedPrunedCallTree.withCollapsed(soft = Glob(collapsePackagesSoft + collapsePackagesHard), hard = Glob(collapsePackagesHard))
-        if (collapseBelowPercent > 0) {
-            val minDuration: Duration = Duration.ofMillis(rawCallTree.totalTime.toMillis() * collapseBelowPercent / 100)
-            collapsedPrunedCallTree = collapsedPrunedCallTree.withCollapsed { it.totalTime < minDuration }
+        tree = tree.withCollapsed(soft = Glob(collapsePackagesSoft + collapsePackagesHard), hard = Glob(collapsePackagesHard))
+        if (sortLongestFirst) {
+            // re-rooting merges frames reached along different paths, so the raw tree's order no longer holds.
+            tree = tree.sortedLongestFirst()
         }
-        return collapsedPrunedCallTree
+        return tree
     }
+
+    private val collapseBelowDuration: Duration
+        get() = Duration.ofMillis(rawCallTree.totalTime.toMillis() * collapseBelowPercent / 100)
+
+    private fun CallTree.collapsedBelowThreshold(): CallTree =
+        if (collapseBelowPercent > 0) withCollapsed { it.totalTime < collapseBelowDuration } else this
+
+    /**
+     * What was profiled, as the dump's header names it: `CrmIT`, or `CrmIT.logIn` when you profile every test on its
+     * own. Null names the class which called [start].
+     */
+    var name: String? = null
+
+    /**
+     * Globs of the classes every stack starts at: a stack's outermost frame of a matching class becomes its root, and
+     * the frames which called it (`Thread.run()`, the test runner, the web server) are left out. A stack with no such
+     * frame stays whole. Null starts every stack at the class which called [start]; an empty list keeps them all whole.
+     * ```
+     * profiler.rootAt = listOf("com.example.*")
+     * ```
+     */
+    var rootAt: List<String>? = null
+
+    /**
+     * Whether [dump] prints the call tree or the folded stacks.
+     */
+    var dumpFormat: DumpFormatEnum = DumpFormatEnum.Tree
 
     /**
      * Whether [stop] and [profile] will dump profiling info. Defaults to true.
@@ -121,10 +178,8 @@ class SucklessProfiler {
     var leftPaneSizeChars: Int = 100
 
     /**
-     * Removes the common stack frames starting at [Thread.run] that all stacktrace samplings share, leaving only the parts that do differ.
-     *
-     * Useful for profiling servlets: removes the unnecessary stacktrace all the way from [Thread.run] through http server's
-     * parsing code, the filter chain and jumps straight into the servlet code.
+     * Removes the frames at the top of the stacks which all of them share, after [rootAt], so the tree starts where the
+     * stacks fork. Useful under a servlet filter: skips the filter chain and jumps straight into the servlet code.
      */
     var pruneStacktraceTop: Boolean = false
 
@@ -146,8 +201,9 @@ class SucklessProfiler {
     var sortLongestFirst: Boolean = true
 
     /**
-     * Defaults to 0. If not zero, it will collapse all methods whose run time is below 5% of the total profile time.
-     * Set this to 5% to get a nice overview where the app spends most of its time.
+     * Collapses every call whose total time is under this percentage of the whole run: it stays in the tree, and what it
+     * called counts towards its own time. 5 gives an overview of where the app spends its time; 0 collapses nothing.
+     * The tree dump's header then says how much time such calls take.
      */
     var collapseBelowPercent: Int = 0
 
@@ -159,6 +215,10 @@ class SucklessProfiler {
         check(!isRunning) { "The profiler is already running" }
         check(!wasStarted) { "This profiler instance has been already started. It is not possible to reuse profiler instances, please create a new profiler instance for new profiling session." }
         startedAt = System.currentTimeMillis()
+        // skips profile(), which runs here when Java calls it: Kotlin inlines it into the caller.
+        callerClassName = StackWalker.getInstance().walk { frames ->
+            frames.map { it.className }.filter { it != SucklessProfiler::class.java.name }.findFirst()
+        }.orElseThrow()
         sampler = StacktraceSampler(Thread.currentThread())
         samplerFuture = executor.scheduleAtFixedRate(sampler, 0, sampleEachMs.toLong(), TimeUnit.MILLISECONDS)
     }
@@ -227,19 +287,53 @@ class SucklessProfiler {
     }
 
     /**
-     * Dumps the [callTree] profiling info as a tree of calls into stdout.
+     * Prints the [callTree] and the [groupTotals] to stdout, as the [dumpFormat] says.
      */
     fun dump() {
-        // don't print directly to stdout - other threads may be printing something as well,
-        // and we don't want those println to interleave.
-        val sb = StringBuilder()
-        sb.append("====================================================================\n")
-        sb.append("Result of profiling of $sampler: ${rawCallTree.totalTime.toMillis()}ms, ${rawCallTree.sampleCount} samples\n")
-        sb.append("====================================================================\n")
-        callTree.prettyPrintTo(sb, coloredDump, leftPaneSizeChars, timeFormat)
-        sb.append("====================================================================\n")
-        println(sb)
-        dumpGroupTotals()
+        // one println: other threads print too, and line-by-line output would interleave with theirs.
+        println(formatDump().removeSuffix("\n"))
+    }
+
+    internal fun formatDump(): String = when (dumpFormat) {
+        DumpFormatEnum.Tree -> formatTree()
+        DumpFormatEnum.FoldedStacks -> formatFoldedStacks()
+    }
+
+    private val displayName: String get() = name ?: callerClassName.substringAfterLast('.')
+
+    private fun formatTree(): String = buildString {
+        val tree: CallTree = callTreeAboveThreshold
+        append(SEPARATOR)
+        append("Result of profiling of $displayName (thread $sampler): ${rawCallTree.totalTime.toMillis()}ms, ")
+        append("${rawCallTree.sampleCount} samples every ${sampleEachMs}ms\n")
+        if (collapseBelowPercent > 0) {
+            val collapsed: List<CallTree.Node> = tree.callsCollapsedBelow(collapseBelowDuration)
+            if (collapsed.isNotEmpty()) {
+                val time: String = TimeFormatEnum.Percentage.format(collapsed.map { it.totalTime }.sum(), rawCallTree.totalTime)
+                append("${collapsed.size} calls under $collapseBelowPercent% take $time of the time; collapseBelowPercent hides what they called\n")
+            }
+        }
+        append(SEPARATOR)
+        tree.collapsedBelowThreshold().prettyPrintTo(this, coloredDump, leftPaneSizeChars, timeFormat)
+        append(SEPARATOR)
+        append(rawCallTree.calculateGroupTotals(groupTotals).prettyPrint(rawCallTree.totalTime))
+        append(SEPARATOR)
+    }
+
+    private fun formatFoldedStacks(): String = buildString {
+        val tree: CallTree = callTreeAboveThreshold
+        val sampled: Duration = tree.roots.map { it.totalTime }.sum()
+        append("# suckless-profiler: $displayName, thread $sampler, ${rawCallTree.totalTime.toMillis()} ms, ")
+        append("${rawCallTree.sampleCount} samples every $sampleEachMs ms; values in ms\n")
+        tree.foldedStacksTo(this)
+        append("# total ${sampled.toMillis()} ms")
+        val groups: Map<String, Duration> = rawCallTree.calculateGroupTotals(groupTotals).filterValues { it > Duration.ZERO }
+        if (groups.isNotEmpty()) {
+            append(groups.entries.joinToString(", ", prefix = "; ") { group ->
+                "${group.key} ${group.value.toMillis()} ms (${TimeFormatEnum.Percentage.format(group.value, sampled)})"
+            })
+        }
+        append('\n')
     }
 
     /**
@@ -249,10 +343,12 @@ class SucklessProfiler {
         val sb = StringBuilder()
         val groups: Map<String, Duration> = rawCallTree.calculateGroupTotals(groupTotals)
         sb.append(groups.prettyPrint(rawCallTree.totalTime))
-        sb.append("====================================================================\n")
+        sb.append(SEPARATOR)
         println(sb)
     }
 }
+
+private const val SEPARATOR = "====================================================================\n"
 
 // oh crap: ScheduledExecutorService acts as a fixed-sized pool using corePoolSize threads and an unbounded queue, adjustments to maximumPoolSize have no useful effect?!?
 // better have more core pool threads then.

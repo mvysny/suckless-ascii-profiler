@@ -12,6 +12,7 @@ the console:
 * Uses thread stacktrace sampling, so the overhead is negligible. The accuracy
 is not that great, but it definitely can identify the bottleneck in your code.
 * IDE turns the console log into clickable links so you can navigate into your code easily
+* Can print one line per stack instead, for grep, scripts and flame-graph tools
 * No Java agent, no attaching, no bytecode instrumentation; the only dependency is the Kotlin standard library.
 
 What it's not:
@@ -125,7 +126,6 @@ class MySlowTest {
     static void startProfiler() {
         profiler = new SucklessProfiler();
         profiler.setColoredDump(true);
-        profiler.setPruneStacktraceTop(true);
         profiler.start();
     }
 
@@ -141,6 +141,11 @@ class MySlowTest {
 This relies on JUnit running `@BeforeAll`, the tests and `@AfterAll` on one thread, which it does unless the tests run
 in parallel or under a `@Timeout` that runs them on a separate thread.
 
+The dump is named after the class which called `start()`, `MySlowTest` here, and its stacks start at the test methods,
+see [Where Every Stack Starts](#where-every-stack-starts). To profile every test on its own, start the profiler in
+`@BeforeEach` and name the dump after the test:
+`profiler.setName("MySlowTest." + testInfo.getTestMethod().orElseThrow().getName())`.
+
 Every setting is a property of `SucklessProfiler`, documented together with its default in
 [SucklessProfiler.kt](src/main/kotlin/com/github/mvysny/sucklessprofiler/SucklessProfiler.kt); the tips below show
 the ones worth tuning.
@@ -149,6 +154,8 @@ the ones worth tuning.
 
 Every line of the dump is one stack frame, with the methods it called indented below it:
 
+* The header names what was profiled, the thread, how long it ran and how often it was sampled:
+  `Result of profiling of MySlowTest (thread main): 1617ms, 81 samples every 20ms`.
 * `total` is the time spent in the method including everything it called; `own` is the time spent in the method
   itself. `own` is printed for the leaves and wherever it's not zero.
 * A `>` before a time, such as `>20ms`, marks a frame caught in a single sample only: the method may have run for
@@ -203,11 +210,34 @@ need to include all those 1-ms methods into your stack trace. You can therefore 
 collapse all methods whose total time is below 5% of the total profile time: such a method stays in the dump,
 but everything it called is counted towards its own time.
 
+Many small calls can add up to a lot of time, and what they called may share a cause that the collapsing hides. The
+dump's header therefore says how much time the collapsed calls take:
+
+```
+212 calls under 1% take 18% of the time; collapseBelowPercent hides what they called
+```
+
+If that's a lot, set `collapseBelowPercent` back to 0, or sum the [folded stacks](#folded-stacks-one-line-per-stack)
+by cause.
+
+### Where Every Stack Starts
+
+The code calling `start()` is what you want to profile, so the frames which called it are left out: every stack starts
+at its outermost frame in the class which called `start()`, which is the test method in a JUnit test and the filter in
+a servlet filter. `Thread.run()`, the test runner and the web server don't show. A stack without such a frame, for
+example while JUnit runs between two tests, is shown whole.
+
+To start the stacks elsewhere, list globs of the classes to start at; an empty list shows whole stacks:
+
+```java
+profiler.setRootAt(List.of("com.example.*"));
+```
+
 ### Pruning the Common Stack Top
 
-A servlet request or a JUnit test runs deep inside a stack of `Thread.run()`, the web server or the test runner, the
-filter chain, and so on. Setting `profiler.pruneStacktraceTop = true` removes the frames which all samples share, so
-the dump starts where your code starts to branch.
+Under a servlet filter, every stack still runs through the filter chain and the framework before it reaches your code.
+Setting `profiler.pruneStacktraceTop = true` removes the frames at the top which all stacks share, so the dump starts
+where your code starts to branch.
 
 ### Dumping Only Slow Runs
 
@@ -218,6 +248,41 @@ the requests which took less than 2 seconds, so that only the slow ones fill you
 
 `profiler.timeFormat = TimeFormatEnum.Millis` prints times as `250ms` instead of `25%`. If the `at …` column is too
 far to the right, or the frames run into it, change `profiler.leftPaneSizeChars` (100 by default).
+
+### Folded Stacks: One Line per Stack
+
+`profiler.dumpFormat = DumpFormatEnum.FoldedStacks` prints one line per distinct stack instead of the tree: its frames
+from the root, joined by `;`, then a space and its milliseconds. This is the "folded stacks" format flame-graph tools
+read, and grep, sort and awk read it as it is:
+
+```
+# suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
+com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
+com.example.CrmIT.logIn:45;com.example.LoginForm.login:78;com.example.LoginForm.fill:102 2650
+…
+# total 64070 ms; DB 9991 ms (15.6%)
+```
+
+* Every stack is printed, the largest first, and the lines add up to the `# total`. The header's run time can be up to
+  one sampling interval longer, since the time after the last sample isn't in any stack.
+* The header and the totals are `#` comments, so the whole block can go into a flame-graph tool as it is.
+* Every frame carries its line number, so two calls from the same method stay apart. Lambda classes lose the address
+  the JVM gives them, so that two runs compare.
+* The [package collapsing](#hardsoft-stack-collapsing) applies, so a stack ends in the first JDK frame your code
+  called, which says why it waited. `collapseBelowPercent`, `timeFormat` and `coloredDump` don't apply.
+
+Some one-liners, with the block cut out of the log into `profile.folded`:
+
+```bash
+sed -n '/^# suckless-profiler: CrmIT,/,/^# total/p' build.log > profile.folded   # cut the block out of a log
+head profile.folded                                                                # the largest stacks
+grep 'org.hibernate' profile.folded | awk '{s += $NF} END {print s}'               # ms spent inside Hibernate
+awk '!/^#/ {ms = $NF; sub(/ [0-9]+$/, ""); n = split($0, f, ";"); s[f[n]] += ms} END {for (k in s) print s[k], k}' \
+    profile.folded | sort -rn | head                                               # ms per last frame
+sed -E 's/:[0-9]+//g' profile.folded | flamegraph.pl > profile.svg                 # a flame graph, a box per method
+```
+
+Grepping counts every sample once, even when the frame is on the stack twice, for example under recursion.
 
 ### Getting Summary Overview Where Your App Spends Most Time
 
@@ -263,7 +328,12 @@ System.out.println(tree.withStacktraceTopPruned().prettyPrint());
 final Map<String, Duration> totals = tree.calculateGroupTotals(Map.of("DB", List.of("org.postgresql.*")));
 ```
 
-From 0.6 on, `profiler.getCallTree()` returns the tree pruned and collapsed as the settings say, as it's dumped.
+From 0.6 on, `profiler.getCallTree()` returns the tree rooted, pruned and collapsed as the settings say, as it's
+dumped. `foldedStacks()` turns any tree into the folded stacks, for example into a file of their own:
+
+```java
+Files.writeString(Path.of("build", "MySlowTest.folded"), profiler.getCallTree().foldedStacks());
+```
 
 ## About Stacktrace Sampling
 
