@@ -12,7 +12,7 @@ is not that great, but it definitely can identify the bottleneck in your code.
 
 - **Embedded: started and stopped by the profiled code itself.** No Java agent, no attaching, no remote JVM — `start()`/`stop()` or `profile {}` around the suspect code is the whole setup.
 - **Sampling, never tracing.** Thread stacktraces on a timer, no bytecode instrumentation, so the overhead stays negligible.
-- **Plain text on stdout.** The dump reads in any console or log, colours optional, every frame an IDE-clickable `at …` line.
+- **Plain text on stdout.** The dump reads in any console or log: a tree, colours optional, every frame an IDE-clickable `at …` line; or folded stacks, a line per stack for grep, scripts and flame-graph tools.
 - **No runtime dependency beyond the Kotlin stdlib.** Dropping it into an app adds nothing to that app's classpath.
 
 ## Design docs

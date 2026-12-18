@@ -152,7 +152,7 @@ the ones worth tuning.
 
 ## Reading the Dump
 
-Every line of the dump is one stack frame, with the methods it called indented below it:
+The dump is a call tree by default. Every line is one stack frame, with the methods it called indented below it:
 
 * The header names what was profiled, the thread, how long it ran and how often it was sampled:
   `Result of profiling of MySlowTest (thread main): 1617ms, 81 samples every 20ms`.
@@ -166,6 +166,39 @@ Every line of the dump is one stack frame, with the methods it called indented b
 * The right column is the frame exactly as a stack trace prints it, so your IDE turns it into a link to that line.
 * The `Total:` line at the bottom sums the time spent in groups of libraries, see
   [Getting Summary Overview](#getting-summary-overview-where-your-app-spends-most-time).
+
+## Reading the Folded Stacks
+
+`profiler.dumpFormat = DumpFormatEnum.FoldedStacks` prints folded stacks instead of the tree: one line per distinct
+stack, the format flame-graph tools read, and grep, sort and awk read it as it is:
+
+```
+# suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
+com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
+com.example.CrmIT.logIn:45;com.example.LoginForm.login:78;com.example.LoginForm.fill:102 2650
+…
+# total 64070 ms; DB 9991 ms (15.6%)
+```
+
+The first line names what was profiled, the thread, how long it ran, and how many samples were taken how often.
+Lines starting with `#` are comments, so the whole block can go into a flame-graph tool as it is.
+
+Every other line is one stack: its frames from the root, joined by `;`, then a space and the milliseconds the stack
+was sampled on top, a whole number. The number follows the last space, since a Kotlin method named with backticks
+may contain spaces.
+
+* Every stack is printed, the largest first.
+* A frame reads `com.example.Foo.bar:42`: the class, the method and the line running in it. The line is left out when
+  it's unknown, as for a native method. There is no module prefix such as `java.base/`, and a hidden class, such as
+  a lambda's, drops the address the JVM gives it, so that two runs compare: `Matcher$$Lambda/0x000070420500c5d8`
+  reads `Matcher$$Lambda`.
+* Since every frame carries its line, two calls from the same method stay apart, as they do in the tree.
+* The [package collapsing](#hardsoft-stack-collapsing) applies, so a stack ends in the first JDK frame your code
+  called, which says why it waited. `collapseBelowPercent`, `timeFormat` and `coloredDump` don't apply.
+
+The last line, `# total`, sums the lines. The run time in the header can be up to one sampling interval longer, since
+the time after the last sample is in no stack. The groups with any time follow, each with its share of the `# total`,
+see [Getting Summary Overview](#getting-summary-overview-where-your-app-spends-most-time).
 
 ## How To Use / General Tips
 
@@ -217,8 +250,8 @@ dump's header therefore says how much time the collapsed calls take:
 212 calls under 1% take 18% of the time; collapseBelowPercent hides what they called
 ```
 
-If that's a lot, set `collapseBelowPercent` back to 0, or sum the [folded stacks](#folded-stacks-one-line-per-stack)
-by cause.
+If that's a lot, set `collapseBelowPercent` back to 0, or sum the [folded stacks](#grepping-the-folded-stacks) by
+cause.
 
 ### Where Every Stack Starts
 
@@ -249,29 +282,10 @@ the requests which took less than 2 seconds, so that only the slow ones fill you
 `profiler.timeFormat = TimeFormatEnum.Millis` prints times as `250ms` instead of `25%`. If the `at …` column is too
 far to the right, or the frames run into it, change `profiler.leftPaneSizeChars` (100 by default).
 
-### Folded Stacks: One Line per Stack
+### Grepping the Folded Stacks
 
-`profiler.dumpFormat = DumpFormatEnum.FoldedStacks` prints one line per distinct stack instead of the tree: its frames
-from the root, joined by `;`, then a space and its milliseconds. This is the "folded stacks" format flame-graph tools
-read, and grep, sort and awk read it as it is:
-
-```
-# suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
-com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
-com.example.CrmIT.logIn:45;com.example.LoginForm.login:78;com.example.LoginForm.fill:102 2650
-…
-# total 64070 ms; DB 9991 ms (15.6%)
-```
-
-* Every stack is printed, the largest first, and the lines add up to the `# total`. The header's run time can be up to
-  one sampling interval longer, since the time after the last sample isn't in any stack.
-* The header and the totals are `#` comments, so the whole block can go into a flame-graph tool as it is.
-* Every frame carries its line number, so two calls from the same method stay apart. Lambda classes lose the address
-  the JVM gives them, so that two runs compare.
-* The [package collapsing](#hardsoft-stack-collapsing) applies, so a stack ends in the first JDK frame your code
-  called, which says why it waited. `collapseBelowPercent`, `timeFormat` and `coloredDump` don't apply.
-
-Some one-liners, with the block cut out of the log into `profile.folded`:
+Some one-liners for the [folded stacks](#reading-the-folded-stacks), with the block cut out of the log into
+`profile.folded`:
 
 ```bash
 sed -n '/^# suckless-profiler: CrmIT,/,/^# total/p' build.log > profile.folded   # cut the block out of a log

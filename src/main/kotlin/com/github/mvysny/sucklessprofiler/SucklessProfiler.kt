@@ -1,6 +1,7 @@
 package com.github.mvysny.sucklessprofiler
 
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
 import java.time.Duration
 import java.util.*
 import java.util.concurrent.*
@@ -330,7 +331,7 @@ class SucklessProfiler {
         val groups: Map<String, Duration> = rawCallTree.calculateGroupTotals(groupTotals).filterValues { it > Duration.ZERO }
         if (groups.isNotEmpty()) {
             append(groups.entries.joinToString(", ", prefix = "; ") { group ->
-                "${group.key} ${group.value.toMillis()} ms (${TimeFormatEnum.Percentage.format(group.value, sampled)})"
+                "${group.key} ${group.value.toMillis()} ms (${scriptPercent(group.value, sampled)})"
             })
         }
         append('\n')
@@ -349,6 +350,13 @@ class SucklessProfiler {
 }
 
 private const val SEPARATOR = "====================================================================\n"
+
+/**
+ * Formats [part] as a share of [whole] for scripts to read, `15.6%`: a decimal point whatever the locale, unlike
+ * [TimeFormatEnum.Percentage].
+ */
+internal fun scriptPercent(part: Duration, whole: Duration): String =
+    DecimalFormat("#.#%", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(part.toMillis().toFloat() / whole.toMillis())
 
 // oh crap: ScheduledExecutorService acts as a fixed-sized pool using corePoolSize threads and an unbounded queue, adjustments to maximumPoolSize have no useful effect?!?
 // better have more core pool threads then.

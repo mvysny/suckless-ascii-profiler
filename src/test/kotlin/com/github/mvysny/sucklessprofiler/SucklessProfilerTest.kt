@@ -3,6 +3,7 @@ package com.github.mvysny.sucklessprofiler
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import java.util.Locale
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.expect
@@ -65,6 +66,17 @@ class SucklessProfilerTest {
             assertTrue(stacks.isNotEmpty(), lines.joinToString("\n"))
             val total: Long = Regex("""^# total (\d+) ms""").find(lines.last())!!.groupValues[1].toLong()
             expect(total) { stacks.sumOf { it.substringAfterLast(' ').toLong() } }
+        }
+
+        @Test
+        fun `percentages use a decimal point whatever the locale`() {
+            val locale: Locale = Locale.getDefault()
+            Locale.setDefault(Locale.forLanguageTag("cs"))
+            try {
+                expect("15.6%") { scriptPercent(Duration.ofMillis(156), Duration.ofMillis(1000)) }
+            } finally {
+                Locale.setDefault(locale)
+            }
         }
     }
 
