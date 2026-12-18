@@ -1,5 +1,6 @@
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
@@ -32,11 +33,20 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
+// The oldest Kotlin the profiler runs on, which is what Spring Boot 4.0 pins: the API level makes the compiler
+// reject any newer stdlib call, the language level makes 2.2 compilers read our metadata, and the POM asks for
+// that stdlib rather than the compiler's own, which would push it onto apps that pin no Kotlin.
+kotlin {
+    coreLibrariesVersion = "2.2.21"
+}
+
 // No toolchain: whatever JDK runs Gradle compiles, and the release flags keep calls on Java 17's API.
 tasks.withType<KotlinCompile> {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_17
         freeCompilerArgs.add("-Xjdk-release=17")
+        apiVersion = KotlinVersion.KOTLIN_2_2
+        languageVersion = KotlinVersion.KOTLIN_2_2
     }
 }
 tasks.withType<JavaCompile> {

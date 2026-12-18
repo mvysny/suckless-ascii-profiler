@@ -13,7 +13,7 @@ the console:
 is not that great, but it definitely can identify the bottleneck in your code.
 * IDE turns the console log into clickable links so you can navigate into your code easily
 * Can print one line per stack instead, for AI agents, scripts and flame-graph tools
-* No Java agent, no attaching, no bytecode instrumentation; the only dependency is the Kotlin standard library.
+* No Java agent, no attaching, no bytecode instrumentation; the only dependency is the Kotlin standard library, 2.2 or newer.
 
 What it's not:
 
@@ -68,7 +68,8 @@ Maven:
     </dependencies>
 ```
 
-> Note: the Maven Central badge above shows the newest version. 0.5 runs on Java 8 or newer; the upcoming 0.6 needs Java 17 or newer.
+> Note: the Maven Central badge above shows the newest version. 0.5 runs on Java 8 or newer; the upcoming 0.6 needs Java 17
+> and Kotlin 2.2 or newer. Spring Boot pins the Kotlin version, so 0.6 needs Spring Boot 4.0 or newer.
 
 Then, in your code, just call the following:
 

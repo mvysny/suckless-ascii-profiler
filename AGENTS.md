@@ -13,7 +13,7 @@ is not that great, but it definitely can identify the bottleneck in your code.
 - **Embedded: started and stopped by the profiled code itself.** No Java agent, no attaching, no remote JVM — `start()`/`stop()` or `profile {}` around the suspect code is the whole setup.
 - **Sampling, never tracing.** Thread stacktraces on a timer, no bytecode instrumentation, so the overhead stays negligible.
 - **Plain text on stdout.** The dump reads in any console or log: a tree, colours optional, every frame an IDE-clickable `at …` line; or folded stacks, a line per stack for grep, scripts and flame-graph tools.
-- **No runtime dependency beyond the Kotlin stdlib.** Dropping it into an app adds nothing to that app's classpath.
+- **No runtime dependency beyond the Kotlin stdlib, 2.2 or newer.** Dropping it into an app adds nothing to that app's classpath.
 
 ## Design docs
 
@@ -42,6 +42,7 @@ One package, `com.github.mvysny.sucklessprofiler`, no nested `AGENTS.md`. One li
 
 ## Conventions
 
+- **Kotlin 2.2 API and language level, kotlin-stdlib 2.2.21 in the POM**, whatever the Kotlin compiler; `build.gradle.kts` says why. Raising the floor means bumping all three together.
 - **Kotlin/JVM, Java 17 bytecode, no Gradle toolchain.** `-Xjdk-release=17` / `options.release` keep calls on Java 17's API whatever JDK runs Gradle; raising the target means updating CI's matrix too.
 - **Java callers are first-class.** The README shows Java usage first; a defaulted parameter of a public function carries `@JvmOverloads`.
 - **Diagnostics go to stdout too** (`println`, `printStackTrace`); no logging framework.
