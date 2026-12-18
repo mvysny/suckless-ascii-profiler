@@ -56,12 +56,21 @@ class SucklessProfilerTest {
         private val SucklessProfiler.roots: Set<String> get() = callTree.roots.map { it.element.className }.toSet()
 
         @Test
-        fun `stacks start at their outermost frame in appPackages`() {
+        fun `stacks start at their outermost frame in appPackages, and those with none are left out`() {
             val profiler: SucklessProfiler = profile(SlowCode::class.java.name)
-            assertTrue(profiler.roots.containsAll(setOf(SlowCode::class.java.name, AppPackages::class.java.name)), profiler.roots.toString())
+            expect(setOf(SlowCode::class.java.name)) { profiler.roots }
             val dump: String = profiler.formatDump()
-            val note = Regex("""\n# stacks start at their outermost frame in appPackages \[\S+SlowCode]; \d+ ms \([\d.]+%\) is in stacks with no such frame\n""")
+            val note = Regex("""\n# stacks start at their outermost frame in appPackages \[\S+SlowCode]; \d+ stacks? with no such frame, \d+ ms \([\d.]+%\), (are|is) left out\n""")
             assertTrue(note.containsMatchIn(dump), dump)
+        }
+
+        @Test
+        fun `the lines and the stacks left out add up to the total`() {
+            val dump: String = profile(SlowCode::class.java.name).formatDump()
+            val leftOut: Long = Regex(""" with no such frame, (\d+) ms """).find(dump)!!.groupValues[1].toLong()
+            val total: Long = Regex("""^# total (\d+) ms""", RegexOption.MULTILINE).find(dump)!!.groupValues[1].toLong()
+            val stacks: List<String> = dump.lines().filter { it.isNotBlank() && !it.startsWith("#") }
+            expect(total) { leftOut + stacks.sumOf { it.substringAfterLast(' ').toLong() } }
         }
 
         @Test

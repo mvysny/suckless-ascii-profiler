@@ -168,6 +168,20 @@ class CallTreeTest {
         }
 
         @Test
+        fun `a frame counts the stacks through it, a line each`() {
+            val callTree = tree {
+                "com.test.Main"(ownMs = 0) {
+                    "com.test.Dao"(ownMs = 30)
+                    "com.test.Service"(ownMs = 50) {
+                        "java.lang.Thread"(ownMs = 20)
+                    }
+                }
+            }
+            expect(3) { callTree.roots.single().stackCount }
+            expect(3) { callTree.foldedStacks().lines().count { it.isNotBlank() } }
+        }
+
+        @Test
         fun `a frame carries its line, never the module`() {
             expect("java.lang.Thread.run:833") {
                 StackTraceElement("app", "java.base", "17", "java.lang.Thread", "run", "Thread.java", 833).toFoldedFrame()

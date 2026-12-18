@@ -181,7 +181,7 @@ which flame-graph tools read:
 ```
 # suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
 # 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
-# stacks start at their outermost frame in appPackages [com.example.*]; 1210 ms (1.9%) is in stacks with no such frame
+# stacks start at their outermost frame in appPackages [com.example.*]; 510 stacks with no such frame, 1210 ms (1.9%), are left out
 com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
 com.example.CrmIT.logIn:45;com.example.LoginForm.login:78;com.example.LoginForm.fill:102 2650
 …
@@ -196,7 +196,7 @@ Every other line is one stack: its frames from the root, joined by `;`, then a s
 was sampled on top, a whole number. The number follows the last space, since a Kotlin method named with backticks
 may contain spaces.
 
-* Every stack is printed, the largest first.
+* Every stack is printed, the largest first, except those [`appPackages`](#where-every-stack-starts) leaves out.
 * A frame reads `com.example.Foo.bar:42`: the class, the method and the line running in it. The line is left out when
   it's unknown, as for a native method. There is no module prefix such as `java.base/`, and a hidden class, such as
   a lambda's, drops the address the JVM gives it, so that two runs compare: `Matcher$$Lambda/0x000070420500c5d8`
@@ -207,9 +207,10 @@ may contain spaces.
 * The [package collapsing](#hardsoft-stack-collapsing) applies, so a stack ends in the first JDK frame your code
   called, which says why it waited. `collapseBelowPercent`, `timeFormat` and `coloredDump` don't apply.
 
-The last line, `# total`, sums the lines. The run time in the header can be up to one sampling interval longer, since
-the time after the last sample is in no stack. The groups with any time follow, each with its share of the `# total`,
-see [Getting Summary Overview](#getting-summary-overview-where-your-app-spends-most-time).
+The last line, `# total`, sums the lines and the stacks the header says are left out. The run time in the header can
+be up to one sampling interval longer, since the time after the last sample is in no stack. The groups with any time
+follow, each with its share of the `# total`, see
+[Getting Summary Overview](#getting-summary-overview-where-your-app-spends-most-time).
 
 ## How To Use / General Tips
 
@@ -285,12 +286,15 @@ test method, wherever `start()` is called from:
 profiler.setAppPackages(List.of("com.example.*"));
 ```
 
-A stack with no frame of your app, for example while JUnit runs between two tests or Spring starts, starts below the
-frames left out, and the header says how much time such stacks take:
+A stack with no frame of your app, for example while JUnit runs between two tests or Spring starts, is left out, and
+the header counts such stacks and says how much time they take:
 
 ```
-Stacks start at their outermost frame in appPackages [com.example.*]; 28.5% of the time is in stacks with no such frame
+Stacks start at their outermost frame in appPackages [com.example.*]; 510 stacks with no such frame, 28.5% of the time, are left out
 ```
+
+If that's a lot, leave `appPackages` empty to see where the time went. When no stack has a frame in `appPackages`,
+nothing is left out and the header says that `appPackages` changes nothing.
 
 Under a servlet filter, the filter is the outermost frame of your app in every stack, so list the packages of the code
 the filter calls, such as `com.example.ui.*`, and not the filter's own: the stacks then skip the filter chain and the
@@ -343,7 +347,7 @@ Only the groups with some time spent are printed. You can define your own groups
 profiler.groupTotals["Password Hashing"] = listOf("my.project.BCryptPasswordEncoder")
 ```
 
-Collapsing doesn't affect the group totals: they are calculated from the full call tree.
+Neither collapsing nor `appPackages` affects the group totals: they are calculated from the full call tree.
 
 #### Overlapping Groups
 
@@ -367,7 +371,7 @@ final Map<String, Duration> totals = tree.calculateGroupTotals(Map.of("DB", List
 ```
 
 From 0.6 on, `profiler.getCallTree()` returns the tree as it's dumped: the shared frames left out, the stacks starting
-in `appPackages`, collapsed as the settings say. `foldedStacks()` turns any tree into the folded stacks, for example into a file of their own:
+in `appPackages` and those with no frame there left out, collapsed as the settings say. `foldedStacks()` turns any tree into the folded stacks, for example into a file of their own:
 
 ```java
 Files.writeString(Path.of("build", "MySlowTest.folded"), profiler.getCallTree().foldedStacks());

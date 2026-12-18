@@ -38,6 +38,11 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
         internal val endsStacks: Boolean get() = ownTime > Duration.ZERO || occurrences > children.sumOf { it.occurrences }
 
         /**
+         * How many distinct stacks pass through this frame: the frames under it, itself included, where one ends.
+         */
+        internal val stackCount: Int get() = (if (endsStacks) 1 else 0) + children.sumOf { it.stackCount }
+
+        /**
          * Merges [other], a node of the same [element] reached along another path, into one node; children of the
          * same element merge the same way.
          */

@@ -41,12 +41,13 @@ enum class DumpFormatEnum {
      * ```
      * # suckless-profiler: CrmIT, thread main, 64070 ms, 6407 samples every 10 ms; values in ms
      * # 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
-     * # stacks start at their outermost frame in appPackages [com.example.*]; 1210 ms (1.9%) is in stacks with no such frame
+     * # stacks start at their outermost frame in appPackages [com.example.*]; 510 stacks with no such frame, 1210 ms (1.9%), are left out
      * com.example.CrmIT.logIn:45;com.example.LoginForm.login:71;java.util.concurrent.ArrayBlockingQueue.poll:435 8104
      * …
      * # total 64070 ms; DB 9991 ms (15.6%)
      * ```
-     * The lines are [CallTree.foldedStacks]: every stack, largest first, adding up to the `# total`. Ignores
+     * The lines are the [CallTree.foldedStacks] of [SucklessProfiler.callTree], largest first; with the stacks the
+     * header leaves out, they add up to the `# total`. Ignores
      * [SucklessProfiler.collapseBelowPercent], [SucklessProfiler.timeFormat] and [SucklessProfiler.coloredDump].
      */
     FoldedStacks
@@ -83,8 +84,9 @@ class SucklessProfiler {
 
     /**
      * The call tree as the dump shows it: [rawCallTree] without the frames which called the profiled code, its stacks
-     * starting in [appPackages], collapsed per [collapsePackagesSoft], [collapsePackagesHard] and
-     * [collapseBelowPercent], sorted if [sortLongestFirst]. Only accessible after [stop] has been called.
+     * starting in [appPackages] and those with no frame there left out, collapsed per [collapsePackagesSoft],
+     * [collapsePackagesHard] and [collapseBelowPercent], sorted if [sortLongestFirst]. Only accessible after [stop]
+     * has been called.
      */
     val callTree: CallTree get() = callTreeAboveThreshold.collapsedBelowThreshold()
 
@@ -96,14 +98,34 @@ class SucklessProfiler {
         get() = rawCallTree.commonPrefix().zip(framesAboveCaller).takeWhile { it.first == it.second }.map { it.first }
 
     /**
-     * [callTree] before [collapseBelowPercent] applies.
+     * [callTree] with the stacks outside [appPackages] still in, before [collapseBelowPercent] applies and unsorted.
      */
-    private val callTreeAboveThreshold: CallTree get() {
+    private val reRootedCallTree: CallTree get() {
         var tree: CallTree = rawCallTree.withPrefixCut(cutFrames.size)
         if (appPackages.isNotEmpty()) {
             tree = tree.withStacksStartingAt(Glob(appPackages))
         }
-        tree = tree.withCollapsed(soft = Glob(collapsePackagesSoft + collapsePackagesHard), hard = Glob(collapsePackagesHard))
+        return tree.withCollapsed(soft = Glob(collapsePackagesSoft + collapsePackagesHard), hard = Glob(collapsePackagesHard))
+    }
+
+    /**
+     * The roots of [reRootedCallTree] with no frame in [appPackages], which the dump leaves out. None when no root has
+     * such a frame, since [appPackages] then changes nothing.
+     */
+    private fun CallTree.rootsOutsideAppPackages(): List<CallTree.Node> {
+        if (appPackages.isEmpty()) return listOf()
+        val glob = Glob(appPackages)
+        val outside: List<CallTree.Node> = roots.filterNot { glob.matches(it.element) }
+        return if (outside.size < roots.size) outside else listOf()
+    }
+
+    /**
+     * [callTree] before [collapseBelowPercent] applies.
+     */
+    private val callTreeAboveThreshold: CallTree get() {
+        val reRooted: CallTree = reRootedCallTree
+        val outside: List<CallTree.Node> = reRooted.rootsOutsideAppPackages()
+        var tree = CallTree(reRooted.totalTime, reRooted.roots.filter { it !in outside }, reRooted.sampleCount)
         if (sortLongestFirst) {
             // re-rooting merges frames reached along different paths, so the raw tree's order no longer holds.
             tree = tree.sortedLongestFirst()
@@ -125,7 +147,8 @@ class SucklessProfiler {
 
     /**
      * Globs of your app's classes: every stack starts at its outermost frame of your app, the test method rather than
-     * JUnit's frames which called it. The dump's header says how much time the stacks with no such frame take.
+     * JUnit's frames which called it, and the stacks with no such frame, such as Spring starting, are left out. The
+     * dump's header counts them and says how much time they take. When no stack has such a frame, nothing changes.
      * ```
      * profiler.appPackages = listOf("com.example.*")
      * ```
@@ -315,13 +338,14 @@ class SucklessProfiler {
     private val displayName: String get() = name ?: callerClassName.substringAfterLast('.').removeSuffix("\$Companion")
 
     /**
-     * The dump's header lines saying where the stacks of [tree] start, with [frame] and [time] formatting for the dump:
+     * The dump's header lines saying where the stacks start and which are left out, with [frame] and [time] formatting
+     * for the dump:
      * ```
      * 54 frames shared by every stack, which called the profiled code, are left out, down to org.junit.platform.engine.support.hierarchical.Node.around:139
-     * stacks start at their outermost frame in appPackages [com.example.*]; 10649 ms (28.5%) is in stacks with no such frame
+     * stacks start at their outermost frame in appPackages [com.example.*]; 510 stacks with no such frame, 10649 ms (28.5%), are left out
      * ```
      */
-    private fun stackStartNotes(tree: CallTree, frame: (StackTraceElement) -> String, time: (Duration) -> String): List<String> = buildList {
+    private fun stackStartNotes(frame: (StackTraceElement) -> String, time: (Duration) -> String): List<String> = buildList {
         val cut: List<StackTraceElement> = cutFrames
         if (cut.isNotEmpty()) {
             val frames: String = if (cut.size == 1) "1 frame shared by every stack, which called the profiled code, is"
@@ -329,13 +353,19 @@ class SucklessProfiler {
             add("$frames left out, down to ${frame(cut.last())}")
         }
         if (appPackages.isNotEmpty()) {
+            val tree: CallTree = reRootedCallTree
+            val outside: List<CallTree.Node> = tree.rootsOutsideAppPackages()
             val glob = Glob(appPackages)
-            val outside: List<CallTree.Node> = tree.roots.filterNot { glob.matches(it.element) }
             add(when {
-                outside.size == tree.roots.size -> "no frame is in appPackages $appPackages, so it changes nothing"
-                outside.isEmpty() -> "every stack starts at its outermost frame in appPackages $appPackages"
-                else -> "stacks start at their outermost frame in appPackages $appPackages; " +
-                    "${time(outside.map { it.totalTime }.sum())} is in stacks with no such frame"
+                outside.isNotEmpty() -> {
+                    val stacks: Int = outside.sumOf { it.stackCount }
+                    val share: String = time(outside.map { it.totalTime }.sum())
+                    val leftOut: String = if (stacks == 1) "1 stack with no such frame, $share, is"
+                        else "$stacks stacks with no such frame, $share, are"
+                    "stacks start at their outermost frame in appPackages $appPackages; $leftOut left out"
+                }
+                tree.roots.any { glob.matches(it.element) } -> "every stack starts at its outermost frame in appPackages $appPackages"
+                else -> "no frame is in appPackages $appPackages, so it changes nothing"
             })
         }
     }
@@ -346,7 +376,7 @@ class SucklessProfiler {
         append("Result of profiling of $displayName (thread $sampler): ${rawCallTree.totalTime.toMillis()}ms, ")
         append("${rawCallTree.sampleCount} samples every ${sampleEachMs}ms\n")
         val percentage = { time: Duration -> "${TimeFormatEnum.Percentage.format(time, rawCallTree.totalTime)} of the time" }
-        for (note in stackStartNotes(tree, { it.toString() }, percentage)) {
+        for (note in stackStartNotes({ it.toString() }, percentage)) {
             append(note.replaceFirstChar { it.uppercase() }).append('\n')
         }
         if (collapseBelowPercent > 0) {
@@ -364,14 +394,13 @@ class SucklessProfiler {
     }
 
     private fun formatFoldedStacks(): String = buildString {
-        val tree: CallTree = callTreeAboveThreshold
-        val sampled: Duration = tree.roots.map { it.totalTime }.sum()
+        val sampled: Duration = rawCallTree.roots.map { it.totalTime }.sum()
         append("# suckless-profiler: $displayName, thread $sampler, ${rawCallTree.totalTime.toMillis()} ms, ")
         append("${rawCallTree.sampleCount} samples every $sampleEachMs ms; values in ms\n")
-        for (note in stackStartNotes(tree, { it.toFoldedFrame() }, { "${it.toMillis()} ms (${scriptPercent(it, sampled)})" })) {
+        for (note in stackStartNotes({ it.toFoldedFrame() }, { "${it.toMillis()} ms (${scriptPercent(it, sampled)})" })) {
             append("# ").append(note).append('\n')
         }
-        tree.foldedStacksTo(this)
+        callTreeAboveThreshold.foldedStacksTo(this)
         append("# total ${sampled.toMillis()} ms")
         val groups: Map<String, Duration> = rawCallTree.calculateGroupTotals(groupTotals).filterValues { it > Duration.ZERO }
         if (groups.isNotEmpty()) {
