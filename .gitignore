@@ -4,3 +4,8 @@ build
 *.iml
 out
 local.properties
+.kotlin
+.project
+.classpath
+.settings/
+bin/

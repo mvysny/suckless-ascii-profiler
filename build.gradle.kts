@@ -1,19 +1,13 @@
-import com.jfrog.bintray.gradle.BintrayExtension
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
-import org.jetbrains.dokka.gradle.DokkaTask
-import java.util.*
-
-val local = Properties()
-val localProperties: java.io.File = rootProject.file("local.properties")
-if (localProperties.exists()) {
-    localProperties.inputStream().use { local.load(it) }
-}
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "1.4.10"
-    id("com.jfrog.bintray") version "1.8.3"
+    kotlin("jvm") version "2.5.0"
     `maven-publish`
-    id("org.jetbrains.dokka") version "1.4.0"
+    signing
+    id("io.github.gradle-nexus.publish-plugin") version "2.0.0"
+    id("org.jetbrains.dokka") version "2.3.1"
     application
 }
 
@@ -23,28 +17,40 @@ group = "com.github.mvysny.sucklessprofiler"
 version = "0.6-SNAPSHOT"
 
 application {
-    mainClassName = "com.github.mvysny.sucklessprofiler.DemoKt"
+    mainClass = "com.github.mvysny.sucklessprofiler.DemoKt"
 }
 
 repositories {
     mavenCentral()
-    jcenter()
+}
+
+java {
+    withJavadocJar()
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+// No toolchain: whatever JDK runs Gradle compiles, and the release flags keep calls on Java 17's API.
+tasks.withType<KotlinCompile> {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+        freeCompilerArgs.add("-Xjdk-release=17")
+    }
+}
+tasks.withType<JavaCompile> {
+    options.release = 17
 }
 
 dependencies {
-    compile(kotlin("stdlib-jdk8"))
-    testCompile("com.github.mvysny.dynatest:dynatest-engine:0.19")
+    testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation(kotlin("test"))
 }
 
-val sourceJar = task("sourceJar", Jar::class) {
-    dependsOn(tasks["classes"])
-    archiveClassifier.set("sources")
-    from(sourceSets.main.get().allSource)
-}
-
-val javadocJar = task("javadocJar", Jar::class) {
-    from(tasks["dokkaJavadoc"])
-    archiveClassifier.set("javadoc")
+// Kotlin sources only, so the javadoc task finds nothing to document: Dokka fills the javadoc jar.
+tasks.named<Jar>("javadocJar") {
+    from(tasks.dokkaGeneratePublicationHtml)
 }
 
 publishing {
@@ -54,55 +60,69 @@ publishing {
             this.artifactId = "suckless-profiler"
             version = project.version.toString()
             pom {
-                description.set("An embedded profiler which you start and stop on will, and it will dump the profiling info into the console")
-                name.set("Suckless ASCII Profiler")
-                url.set("https://github.com/mvysny/suckless-ascii-profiler")
+                description = "An embedded profiler which you start and stop on will, and it will dump the profiling info into the console"
+                name = "Suckless ASCII Profiler"
+                url = "https://github.com/mvysny/suckless-ascii-profiler"
                 licenses {
                     license {
-                        name.set("The Apache 2.0 License")
-                        url.set("https://www.apache.org/licenses/LICENSE-2.0")
-                        distribution.set("repo")
+                        name = "The Apache 2.0 License"
+                        url = "https://www.apache.org/licenses/LICENSE-2.0"
+                        distribution = "repo"
                     }
                 }
                 developers {
                     developer {
-                        id.set("mavi")
-                        name.set("Martin Vysny")
-                        email.set("martin@vysny.me")
+                        id = "mavi"
+                        name = "Martin Vysny"
+                        email = "martin@vysny.me"
                     }
                 }
                 scm {
-                    url.set("https://github.com/mvysny/suckless-ascii-profiler")
+                    url = "https://github.com/mvysny/suckless-ascii-profiler"
                 }
             }
             from(components["java"])
-            artifact(sourceJar)
-            artifact(javadocJar)
         }
     }
 }
 
-bintray {
-    user = local.getProperty("bintray.user")
-    key = local.getProperty("bintray.key")
-    pkg(closureOf<BintrayExtension.PackageConfig> {
-        repo = "github"
-        name = "com.github.mvysny.sucklessprofiler"
-        setLicenses("Apache-2.0")
-        vcsUrl = "https://github.com/mvysny/suckless-ascii-profiler"
-        publish = true
-        setPublications("mavenJava")
-        version(closureOf<BintrayExtension.VersionConfig> {
-            this.name = project.version.toString()
-            released = Date().toString()
-        })
-    })
+signing {
+    sign(publishing.publications["mavenJava"])
+}
+
+nexusPublishing {
+    repositories {
+        // see https://central.sonatype.org/publish/publish-portal-ossrh-staging-api/#configuration
+        sonatype {
+            nexusUrl = uri("https://ossrh-staging-api.central.sonatype.com/service/local/")
+            snapshotRepositoryUrl = uri("https://central.sonatype.com/repository/maven-snapshots/")
+        }
+    }
 }
 
 tasks.withType<Test> {
     useJUnitPlatform()
     testLogging {
-        // to see the exceptions of failed tests in the CI console.
+        // to see the exceptions of failed tests in the CI console, without --info / --stacktrace.
         exceptionFormat = TestExceptionFormat.FULL
+        showCauses = true
     }
+}
+
+// Checks the doc layer described in AGENTS.md, "Design docs": cited slugs resolve, AGENTS.md stays
+// under its cap, CLAUDE.md is a symlink. Part of `check`, so it trips while the change is still being
+// made; skipped where the script cannot run — Windows has no bash, and it enumerates with `git ls-files`.
+val designTripwires: TaskProvider<Exec> = tasks.register<Exec>("designTripwires") {
+    group = "verification"
+    description = "Design docs: cited slugs resolve, AGENTS.md under 34 KB, CLAUDE.md is a symlink"
+    workingDir = rootDir
+    commandLine("bash", "design/verify_design_tripwires.sh")
+    val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+    val hasGit = System.getenv("PATH").orEmpty().split(File.pathSeparator)
+        .any { dir -> File(dir, "git").canExecute() }
+    onlyIf { !isWindows && hasGit }
+}
+
+tasks.named("check") {
+    dependsOn(designTripwires)
 }

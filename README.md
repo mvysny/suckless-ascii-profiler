@@ -3,7 +3,7 @@
 
 # Suckless ASCII Profiler
 
-An embedded JVM profiler which you start and stop at will from your code, and it will dump the profiling info into 
+An embedded JVM profiler which you start and stop at will from your code, and it will dump the profiling info into
 the console:
 
 ![Profiler Console](docs/images/profiler_console.png)
@@ -43,12 +43,12 @@ And you should see the output similar to the screenshot above.
 
 ## Usage
 
-The profiler is in both Maven Central and JCenter, so it's very easy to add to your project.
-Just add the following repository and dependency to your Gradle script:
+The profiler is in Maven Central, so it's very easy to add to your project.
+Just add the following dependency to your Gradle script:
 
 ```groovy
 dependencies {
-    compile "com.github.mvysny.sucklessprofiler:suckless-profiler:x.y"
+    implementation "com.github.mvysny.sucklessprofiler:suckless-profiler:x.y"
 }
 ```
 

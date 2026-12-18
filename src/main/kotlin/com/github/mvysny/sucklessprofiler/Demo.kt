@@ -1,6 +1,6 @@
 package com.github.mvysny.sucklessprofiler
 
-import java.net.URL
+import java.net.URI
 
 private fun profilingDemo() {
     SucklessProfiler().apply {
@@ -9,7 +9,7 @@ private fun profilingDemo() {
         timeFormat = TimeFormatEnum.Millis
     }.profile {
         Thread.sleep(500)
-        println(URL("https://aedict-online.eu").readText())
+        println(URI("https://aedict-online.eu").toURL().readText())
         Thread.sleep(500)
     }
 }

@@ -1,6 +1,7 @@
 package com.github.mvysny.sucklessprofiler
 
-import com.github.mvysny.dynatest.DynaTest
+import org.junit.jupiter.api.Nested
+import org.junit.jupiter.api.Test
 import java.time.Duration
 import kotlin.test.expect
 
@@ -23,9 +24,11 @@ fun tree(block: TreeBuilder.()->Unit): CallTree {
     return CallTree(Duration.ofMillis(100), treeBuilder.toNodes(), 1)
 }
 
-class CallTreeTest : DynaTest({
+class CallTreeTest {
 
-    test("pretty print") {
+    @Test
+
+    fun `pretty print`() {
         val callTree = tree {
             "com.test.Main" {
                 "java.lang.Thread"()
@@ -41,7 +44,9 @@ class CallTreeTest : DynaTest({
             """.trimIndent()) { callTree.prettyPrint().trim() }
     }
 
-    test("prune") {
+    @Test
+
+    fun `prune`() {
         val callTree = tree {
             "com.test.Main" {
                 "com.test.Fun" {
@@ -52,8 +57,10 @@ class CallTreeTest : DynaTest({
         expect("""\-Fun2.invoke(): total >1% / own >1%       at com.test.Fun2.invoke(Unknown Source)""") { callTree.withStacktraceTopPruned().prettyPrint().trim() }
     }
 
-    group("collapse") {
-        test("collapse soft") {
+    @Nested
+    inner class Collapse {
+        @Test
+        fun `collapse soft`() {
             val callTree = tree {
                 "com.test.Main" {
                     "java.lang.String" {
@@ -67,7 +74,9 @@ class CallTreeTest : DynaTest({
                 """.trimIndent()) { callTree.withCollapsed(soft = "java.lang.*".toGlob()).prettyPrint().trim() }
         }
 
-        test("soft collapse does not collapse unmatched calls") {
+        @Test
+
+        fun `soft collapse does not collapse unmatched calls`() {
             val callTree = tree {
                 "com.test.Main" {
                     "java.lang.Method" {
@@ -82,7 +91,9 @@ class CallTreeTest : DynaTest({
                 """.trimIndent()) { callTree.withCollapsed(soft = "java.lang.*".toGlob()).prettyPrint().trim() }
         }
 
-        test("simple hard collapse") {
+        @Test
+
+        fun `simple hard collapse`() {
             val callTree = tree {
                 "com.test.Main" {
                     "java.lang.String" {
@@ -96,7 +107,9 @@ class CallTreeTest : DynaTest({
                 """.trimIndent()) { callTree.withCollapsed(hard = "java.lang.*".toGlob()).prettyPrint().trim() }
         }
 
-        test("hard collapse collapses unmatched calls") {
+        @Test
+
+        fun `hard collapse collapses unmatched calls`() {
             val callTree = tree {
                 "com.test.Main" {
                     "java.lang.Method" {
@@ -110,7 +123,9 @@ class CallTreeTest : DynaTest({
                 """.trimIndent()) { callTree.withCollapsed(hard = "java.lang.*".toGlob()).prettyPrint().trim() }
         }
 
-        test("soft+hard collapse") {
+        @Test
+
+        fun `soft+hard collapse`() {
             val callTree = tree {
                 "java.lang.Class" {
                     "java.lang.Class" {
@@ -125,7 +140,9 @@ class CallTreeTest : DynaTest({
                 """.trimIndent()) { callTree.withCollapsed(soft = Glob(listOf("java.lang.*")), hard = Glob(listOf("org.*"))).prettyPrint().trim() }
         }
 
-        test("soft+hard collapse 2") {
+        @Test
+
+        fun `soft+hard collapse 2`() {
             val callTree = tree {
                 "java.lang.Class" {
                     "java.lang.Class" {
@@ -138,4 +155,4 @@ class CallTreeTest : DynaTest({
             }
         }
     }
-})
+}

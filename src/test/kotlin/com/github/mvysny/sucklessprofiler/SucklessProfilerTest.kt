@@ -1,14 +1,17 @@
 package com.github.mvysny.sucklessprofiler
 
-import com.github.mvysny.dynatest.DynaTest
-import com.github.mvysny.dynatest.expectThrows
+import org.junit.jupiter.api.Test
+import kotlin.test.assertFailsWith
+import kotlin.test.expect
 
-class SucklessProfilerTest : DynaTest({
-    test("exception propagates out of profile() method") {
-        expectThrows(RuntimeException::class, "simulated") {
+class SucklessProfilerTest {
+    @Test
+    fun `exception propagates out of profile() method`() {
+        val e = assertFailsWith<RuntimeException> {
             SucklessProfiler().profile {
                 throw RuntimeException("simulated")
             }
         }
+        expect("simulated") { e.message }
     }
-})
+}

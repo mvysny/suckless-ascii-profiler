@@ -69,9 +69,8 @@ class CallTree(val totalTime: Duration, val roots: List<Node>, val sampleCount: 
             withCollapsed { node: Node -> hard.matches(node.element) || node.treeMatches(soft) }
 
     /**
-     * Returns a new stack tree with nodes matching given pair of globs collapsed.
-     * @param soft the 'soft' collapser - the node including the subtree must match in order to be collapsed.
-     * @param hard the 'hard' collapser - it is enough that this node matches this glob.
+     * Returns a new stack tree with every node matching [shouldCollapse] [collapsed][Node.collapsed]; the nodes
+     * under a collapsed one are never offered to [shouldCollapse].
      */
     fun withCollapsed(shouldCollapse: (Node)->Boolean): CallTree {
         fun collapseIfMatches(node: Node): Node = if (shouldCollapse(node)) {
