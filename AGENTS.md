@@ -20,6 +20,7 @@ is not that great, but it definitely can identify the bottleneck in your code.
 | File | Owns | Loaded |
 |---|---|---|
 | `README.md` | the pitch, usage, the tuning tips, how stacktrace sampling works and how far to trust it | — |
+| `CONTRIBUTING.md` | the release flow | — |
 | `AGENTS.md` (this) | promises, invariants, the module map, conventions, commands | every turn |
 | KDoc in `src/main/kotlin/` | what one symbol does — each `SucklessProfiler` setting's meaning and default | at the symbol |
 
@@ -52,10 +53,11 @@ One package, `com.github.mvysny.sucklessprofiler`, no nested `AGENTS.md`. One li
 
 - `./gradlew` — `defaultTasks = clean build`: compiles, runs the tests, builds the jars (Dokka HTML fills the javadoc jar), runs `designTripwires`.
 - `./gradlew test --tests 'com.github.mvysny.sucklessprofiler.CallTreeTest$Collapse'` — one nested class. Failed-test stack traces already print (`exceptionFormat = FULL`); no need for `--info` / `--stacktrace`.
+- `./gradlew test koverHtmlReport koverLog` — test coverage (Kover): the line coverage on the console, the per-line report in `build/reports/kover/html/index.html`; `Demo.kt` is excluded.
 - `./gradlew run` — the demo; it profiles a fetch of `https://aedict-online.eu`, so it needs the network.
 - `design/verify_design_tripwires.sh` — the doc layer alone; also part of `./gradlew check`.
 - CI (`.github/workflows/gradle.yml`) runs `./gradlew clean build` on JDK 17/21/25, and the tripwire in a job of its own.
-- Releasing: drop `-SNAPSHOT` from `version`, then `./gradlew clean build publish closeAndReleaseStagingRepositories`; needs `sonatypeUsername` / `sonatypePassword` and the `signing.*` keys in `~/.gradle/gradle.properties`.
+- Releasing: the steps in `CONTRIBUTING.md`.
 
 ## Skills this project follows
 

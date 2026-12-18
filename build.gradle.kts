@@ -8,6 +8,7 @@ plugins {
     signing
     id("io.github.gradle-nexus.publish-plugin") version "2.0.0"
     id("org.jetbrains.dokka") version "2.3.1"
+    id("org.jetbrains.kotlinx.kover") version "0.9.11"
     application
 }
 
@@ -96,6 +97,16 @@ nexusPublishing {
         sonatype {
             nexusUrl = uri("https://ossrh-staging-api.central.sonatype.com/service/local/")
             snapshotRepositoryUrl = uri("https://central.sonatype.com/repository/maven-snapshots/")
+        }
+    }
+}
+
+kover {
+    reports {
+        filters {
+            excludes {
+                classes("com.github.mvysny.sucklessprofiler.DemoKt")
+            }
         }
     }
 }

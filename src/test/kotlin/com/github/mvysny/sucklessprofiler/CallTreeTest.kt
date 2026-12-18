@@ -3,6 +3,7 @@ package com.github.mvysny.sucklessprofiler
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import kotlin.test.assertTrue
 import kotlin.test.expect
 
 class TreeBuilder {
@@ -43,6 +44,55 @@ class CallTreeTest {
               +-TextStreamsKt.invoke(): total >1% / own >1% at kotlin.io.TextStreamsKt.invoke(Unknown Source)
               \-Thread.invoke(): total >1% / own >1%   at java.lang.Thread.invoke(Unknown Source)
             """.trimIndent()) { callTree.prettyPrint().trim() }
+    }
+
+    @Test
+    fun `a branch which is not the last draws a bar down to its sibling`() {
+        val callTree = tree {
+            "com.test.Main" {
+                "com.test.Dao" {
+                    "java.lang.Thread"()
+                }
+                "com.test.Service"()
+            }
+        }
+        expect("""
+            \-Main.invoke(): total >4% / own >1%       at com.test.Main.invoke(Unknown Source)
+              +-Dao.invoke(): total >2% / own >1%      at com.test.Dao.invoke(Unknown Source)
+              | \-Thread.invoke(): total >1% / own >1% at java.lang.Thread.invoke(Unknown Source)
+              \-Service.invoke(): total >1% / own >1%  at com.test.Service.invoke(Unknown Source)
+            """.trimIndent()) { callTree.prettyPrint().trim() }
+    }
+
+    @Test
+    fun `pretty print in millis`() {
+        val callTree = tree {
+            "com.test.Main"(ownMs = 0) {
+                "com.test.Dao"(ownMs = 25)
+            }
+        }
+        expect("""
+            \-Main.invoke(): total >25ms               at com.test.Main.invoke(Unknown Source)
+              \-Dao.invoke(): total >25ms / own >25ms  at com.test.Dao.invoke(Unknown Source)
+            """.trimIndent()) { callTree.prettyPrint(timeFormat = TimeFormatEnum.Millis).trim() }
+    }
+
+    @Test
+    fun `colours leave the padding alone`() {
+        val callTree = tree {
+            "com.test.Main" {
+                "java.lang.Thread"()
+            }
+        }
+        val colored: String = callTree.prettyPrint(colored = true)
+        assertTrue(colored.contains("\u001B["), colored)
+        expect(callTree.prettyPrint()) { colored.replace(Regex("\u001B\\[\\d+m"), "") }
+    }
+
+    @Test
+    fun `group totals print the non-zero groups`() {
+        val groups: Map<String, Duration> = mapOf("DB" to Duration.ofMillis(25), "IO/Net" to Duration.ZERO)
+        expect("Total: 100ms [DB: 25ms (25%)]\n") { groups.prettyPrint(Duration.ofMillis(100)) }
     }
 
     @Test
